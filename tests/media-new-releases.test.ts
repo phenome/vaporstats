@@ -177,6 +177,62 @@ test("reschedules an unstarted initial pass after a Main Released change and sta
   expect(enrollments(database)).toEqual([enrollment(ROOT, START)]);
 });
 
+test("rejects a subtitle collision while admitting older coverage and editorially prefixed headlines", async () => {
+  const forest = released(3832200, "Save the Forest");
+  const ecoCreatures = released(ROOT, "Eco-Creatures: Save the Forest");
+  const database = fixture(forest, ecoCreatures);
+  const media = world(forest, ecoCreatures);
+  const ecoReviewUrl = "https://www.gamesradar.com/eco-creatures-save-the-forest-review/";
+  const articles = new Map([
+    ["www.gamesradar.com", {
+      title: "Eco-Creatures: Save the Forest review",
+      body: "Eco-Creatures: Save the Forest follows a commander and woodland creatures as they restore the forest and push back an army of robots.",
+    }],
+    ["www.gamespot.com", {
+      title: "Wild Tactics — Save the Forest Review",
+      body: "Wild Tactics: Save the Forest has players manage a colony as it is threatened by fires, floods, and attacks by bands of roaming animals.",
+    }],
+    ["www.ign.com", {
+      title: "Review: Save the Forest",
+      body: "The squad tactics make each encounter a test of planning, and the campaign has enough variety to make playing it again worthwhile.",
+    }],
+    ["www.pcgamer.com", {
+      title: "Into the woods: Save the Forest review",
+      body: "Save the Forest follows a squad of villagers. Each turn lets them reposition and combine their abilities to defend their village.",
+    }],
+    ["www.eurogamer.net", {
+      title: "Save the Forest review",
+      body: "Save the Forest follows a squad of villagers. Each turn lets them reposition and combine their abilities to defend their village.",
+    }],
+  ]);
+  media.tavily.results = ({ domain }) => [{ url: `https://www.${domain}/articles/forest-review` }];
+  await media.tick(database, START, { paidSubmissionsPerTick: 0 });
+  const result = await runMediaTick(database, media, "2026-11-29T06:00:00.000Z", {
+    paidSubmissionsPerTick: 0,
+    outlet(url) {
+      const host = new URL(url).hostname;
+      const article = articles.get(host);
+      if (!article) return new Response(null, { status: 404 });
+      const canonical = host === "www.gamesradar.com" ? ecoReviewUrl : url;
+      const html = discoveryArticleHtml(forest.appid, article.title, {
+        date: "2008-04-08T12:00:00Z", body: `${article.body} `.repeat(3),
+      }).replace("</head>", `<link rel="canonical" href="${canonical}"></head>`);
+      return new Response(html);
+    },
+  });
+  expect(result.status).toBe("completed");
+  expect((await getMediaSources(database.db, forest.appid, { includeUnpublished: true }))
+    .map(({ title }) => title).sort()).toEqual([
+    "Into the woods: Save the Forest review",
+    "Review: Save the Forest",
+    "Save the Forest review",
+  ]);
+  expect((await getMediaSources(database.db, ecoCreatures.appid, { includeUnpublished: true }))
+    .map(({ originalUrl }) => originalUrl)).toEqual([ecoReviewUrl]);
+  expect(database.native.query("SELECT count(*) AS count FROM media_processing_jobs WHERE appid = ? AND stage = 'extraction'")
+    .get(forest.appid)).toEqual({ count: 3 });
+});
+
 test("retains enrollment after a pre-start release correction, and waits for a valid release date before searching", async () => {
   const database = fixture(root);
   const media = world(root);
