@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MediaOverviewSection } from "../src/components/media-overview";
 import { createHash } from "node:crypto";
 import { extractionReviewIssues, parseArticleObservations, readArticleObservations, synthesisSelections, validateSynthesisClauses, validateSynthesisSelections, validateObservationSynthesis, type ObservationSource } from "../src/lib/media-observations";
-import { BROWSE_INDEX_SYNTHESIS_VERSION, createMediaEvidenceSource, getMediaOverview, parseMediaOverview, PREMISE_FIRST_SYNTHESIS_VERSION, SETTING_TAG_SYNTHESIS_VERSION } from "../src/lib/media-overview";
+import { BROWSE_INDEX_SYNTHESIS_VERSION, createMediaEvidenceSource, getMediaOverview, parseMediaOverview, PREMISE_FIRST_SYNTHESIS_VERSION, SETTING_TAG_SYNTHESIS_VERSION, SOURCE_COVERAGE_SYNTHESIS_VERSION } from "../src/lib/media-overview";
 import { advanceMediaProcessing, authorizeMediaProcessing, OPENROUTER_TEXT_MODEL } from "../src/lib/media-processing";
 import { legacyObservationEvidence } from "../src/lib/media-legacy-observations";
 import { MEDIA_OUTLETS } from "../src/lib/media-outlet-access";
@@ -686,7 +686,7 @@ test("a new synthesis queues typed premise and play evidence for the lead, then 
             { ...premise, id: "invented", quote: "This supporting passage is absent from the article." },
           ] };
         } else {
-          expect(prompt).toContain("first draft two or three sentences");
+          expect(prompt).toContain("Draft a short, connected lead");
           expect(prompt).toContain("Open with the game's name and its premise");
           expect(prompt).toContain("only when it materially affects the experience");
           expect(prompt).toContain("Include every independent article that supports the exact shared claim and scope");
@@ -717,7 +717,7 @@ test("a new synthesis queues typed premise and play evidence for the lead, then 
       now: new Date("2026-11-26T03:00:00Z"),
     });
     const saved = database.native.query<{ config_version: string; output_json: string }, []>("SELECT config_version, output_json FROM media_game_overviews").get()!;
-    expect(saved.config_version).toBe(SETTING_TAG_SYNTHESIS_VERSION);
+    expect(saved.config_version).toBe(SOURCE_COVERAGE_SYNTHESIS_VERSION);
     expect(JSON.parse(saved.output_json).statements.map(({ observationRefs }: { observationRefs: Array<{ observationId: string }> }) =>
       observationRefs.map(({ observationId }) => observationId))).toEqual([["premise"], ["play", "play"]]);
     const overview = await getMediaOverview(database.db, CYBERPUNK, { includeUnpublished: true });
@@ -999,7 +999,7 @@ test("current synthesis uses a retained article without refetch and serves disti
     expect(database.native.query("SELECT stage, status FROM media_processing_jobs").all())
       .toEqual([{ stage: "synthesis", status: "succeeded" }]);
     const saved = database.native.query<{ config_version: string; output_json: string }, []>("SELECT config_version, output_json FROM media_game_overviews WHERE active = 1").get()!;
-    expect(saved.config_version).toBe(SETTING_TAG_SYNTHESIS_VERSION);
+    expect(saved.config_version).toBe(SOURCE_COVERAGE_SYNTHESIS_VERSION);
     const stored = JSON.parse(saved.output_json);
     const labels = ["Branching routes", "Room reward previews", "2D action", "Actions have consequences", "Mouse aiming (Switch 2)", "Tarot-card upgrades", "Greek mythology"];
     const observationIds = ["legacy-1", "legacy-1", "legacy-tag-1", "legacy-tag-2", "legacy-tag-3", "legacy-tag-4", "legacy-tag-5"];
@@ -1020,7 +1020,7 @@ test("current synthesis uses a retained article without refetch and serves disti
   }
 });
 
-test.each([SETTING_TAG_SYNTHESIS_VERSION, BROWSE_INDEX_SYNTHESIS_VERSION])("%s settles setting and packaging tags before persisting memberships", async (configVersion) => {
+test.each([SOURCE_COVERAGE_SYNTHESIS_VERSION, SETTING_TAG_SYNTHESIS_VERSION, BROWSE_INDEX_SYNTHESIS_VERSION])("%s settles setting and packaging tags before persisting memberships", async (configVersion) => {
   const database = openTestDatabase("vaporstats-setting-tags-");
   const identity = "retained-port-review";
   const premise = "The player chooses a background that changes the opening missions.";
@@ -1042,7 +1042,7 @@ test.each([SETTING_TAG_SYNTHESIS_VERSION, BROWSE_INDEX_SYNTHESIS_VERSION])("%s s
       .run(identity, JSON.stringify({ traits, qualifications: [], contributions: [{ text: premise, category }] }));
     await authorizeMediaProcessing(database.db, runId);
     const now = new Date("2026-11-27T03:00:00Z");
-    if (configVersion === BROWSE_INDEX_SYNTHESIS_VERSION) {
+    if (configVersion !== SOURCE_COVERAGE_SYNTHESIS_VERSION) {
       await advanceMediaProcessing(database.db, { runId, now, submissionsPerTick: 0 });
       const extractions = database.native.query("SELECT source_id AS sourceId, input_identity AS inputIdentity FROM media_article_extractions").all();
       const inputIdentity = createHash("sha256").update(stableJson({
@@ -1056,8 +1056,8 @@ test.each([SETTING_TAG_SYNTHESIS_VERSION, BROWSE_INDEX_SYNTHESIS_VERSION])("%s s
       async complete(request) {
         const prompt = request.messages[0]!.content;
         expect(prompt.includes("Edit the tag list as a browse index")).toBe(true);
-        expect(prompt.includes("“Cyberpunk” or “Futuristic”, without appending “setting”")).toBe(configVersion === SETTING_TAG_SYNTHESIS_VERSION);
-        expect(prompt.includes("Omit labels that merely list a specific DLC")).toBe(configVersion === SETTING_TAG_SYNTHESIS_VERSION);
+        expect(prompt.includes("“Cyberpunk” or “Futuristic”, without appending “setting”")).toBe(configVersion !== BROWSE_INDEX_SYNTHESIS_VERSION);
+        expect(prompt.includes("Omit labels that merely list a specific DLC")).toBe(configVersion !== BROWSE_INDEX_SYNTHESIS_VERSION);
         const sources = synthesisEvidence(request);
         const [lead, cyberpunk, futuristic, dlc, expansion, difficulty] = sources[0]!.extraction.observations;
         return { generationId: "setting-tags-fixture", model: request.model, provider: null, finishReason: "stop", nativeFinishReason: null,
