@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MediaOverviewSection } from "../src/components/media-overview";
 import { createHash } from "node:crypto";
 import { extractionReviewIssues, parseArticleObservations, readArticleObservations, synthesisSelections, validateSynthesisClauses, validateSynthesisSelections, validateObservationSynthesis, type ObservationSource } from "../src/lib/media-observations";
-import { BROWSE_INDEX_SYNTHESIS_VERSION, createMediaEvidenceSource, getMediaOverview, parseMediaOverview, PREMISE_FIRST_SYNTHESIS_VERSION, SETTING_TAG_SYNTHESIS_VERSION, SOURCE_COVERAGE_SYNTHESIS_VERSION } from "../src/lib/media-overview";
+import { FIRST_SOURCE_COVERAGE_SYNTHESIS_VERSION, BROWSE_INDEX_SYNTHESIS_VERSION, createMediaEvidenceSource, getMediaOverview, parseMediaOverview, PREMISE_FIRST_SYNTHESIS_VERSION, SETTING_TAG_SYNTHESIS_VERSION, SOURCE_COVERAGE_SYNTHESIS_VERSION } from "../src/lib/media-overview";
 import { advanceMediaProcessing, authorizeMediaProcessing, OPENROUTER_TEXT_MODEL } from "../src/lib/media-processing";
 import { legacyObservationEvidence } from "../src/lib/media-legacy-observations";
 import { MEDIA_OUTLETS } from "../src/lib/media-outlet-access";
@@ -1020,7 +1020,86 @@ test("current synthesis uses a retained article without refetch and serves disti
   }
 });
 
-test.each([SOURCE_COVERAGE_SYNTHESIS_VERSION, SETTING_TAG_SYNTHESIS_VERSION, BROWSE_INDEX_SYNTHESIS_VERSION])("%s settles setting and packaging tags before persisting memberships", async (configVersion) => {
+test("current synthesis surfaces cross-article footage matches and settles distinct details separately", async () => {
+  const database = openTestDatabase("vaporstats-shared-preview-");
+  const observations = [
+    [{ ...finding, id: "invocations", text: "Invocation-based puzzle-solving and combat includes levitating objects to create platforms and using teleportation spells to swap places with enemies.", qualifiers: [] }],
+    [
+      { ...finding, id: "summary", text: "Magic is shown solving environmental puzzles and used in combat in the debut gameplay.", qualifiers: ["debut gameplay"] },
+      { ...finding, id: "platform", kind: "gameplay", category: "", text: "In the shown footage, the protagonist sticks a loose rock to a wall to create a platform.", qualifiers: [] },
+      { ...finding, id: "teleport", kind: "gameplay", category: "", text: "In the shown footage, the protagonist completes a short-range teleport to cross a wide gap.", qualifiers: [] },
+      { ...finding, id: "swap", kind: "gameplay", category: "", text: "In the shown combat, the protagonist changes places with a foe just before being struck by a much larger monster.", qualifiers: [] },
+    ],
+  ];
+  try {
+    seedApps(database.native, [CYBERPUNK]);
+    for (const name of ["PC Gamer", "Game Informer"]) {
+      insertSources(database.native, CYBERPUNK, "preview", 1, MEDIA_OUTLETS.find((outlet) => outlet.name === name)!);
+    }
+    const runId = insertCompletedRun(database.native, "preview:shared-footage", [CYBERPUNK]);
+    database.native.prepare("UPDATE media_sources SET type = 'preview', processing_run_id = ?, contribution_run_id = ?").run(runId, runId);
+    const insert = database.native.prepare(`INSERT INTO media_article_extractions
+      (source_id, input_identity, content_hash, cleanup_version, model, config_version, output_json)
+      VALUES (?, ?, 'preview-hash', 'fixture-cleanup', 'fixture-model', 'media-extraction-2026-11-26-v10', ?)`);
+    for (const [index, items] of observations.entries()) {
+      insert.run(index + 1, `footage-${index}`, JSON.stringify({
+        observations: items.map((item) => ({ ...item, previewEvidence: { scope: "demo" } })),
+      }));
+    }
+    await authorizeMediaProcessing(database.db, runId);
+    let requestPrompt = "";
+    const platform = "The footage showed magic creating platforms.";
+    const swap = "The footage showed the protagonist swapping places with an enemy.";
+    const gap = "The footage showed a short-range teleport across a wide gap.";
+    const openRouter: OpenRouterTransport = {
+      currentKey: async () => ({ limit: null, limit_remaining: null }),
+      async complete(request) {
+        requestPrompt = request.messages[0]!.content;
+        const sources = synthesisEvidence(request);
+        const [first, second] = sources;
+        const invocations = synthesisSelectionId(first!, "invocations");
+        const id = (value: string) => synthesisSelectionId(second!, value);
+        return { generationId: "shared-footage-fixture", model: request.model, provider: null, finishReason: "stop", nativeFinishReason: null,
+          content: JSON.stringify({
+            ...emptySynthesisSelection(sources),
+            statements: [{ text: platform, observationIds: [invocations, id("platform")] }],
+            categories: { ...emptySynthesisSelection(sources).categories, [category]: [
+              { text: swap, observationIds: [invocations, id("swap")] },
+              { text: gap, observationIds: [id("teleport")] },
+              { text: "The footage showed magic used in combat.", observationIds: [invocations, id("summary")] },
+            ] },
+          }),
+          usage: { promptTokens: 100, completionTokens: 40, reasoningTokens: 0, cost: 0.00015 } };
+      },
+    };
+    await advanceMediaProcessing(database.db, { runId, openRouter, now: new Date("2026-11-29T03:00:00Z") });
+    const lines = requestPrompt.split("\n");
+    const indexStart = lines.findIndex((line) => line.startsWith("Shared-topic evidence index."));
+    expect(indexStart).toBeGreaterThan(0);
+    expect(indexStart).toBeLessThan(lines.findIndex((line) => line.startsWith("Return JSON matching")));
+    expect(JSON.parse(lines[indexStart + 1]!)).toMatchObject({
+      sources: [["footage-0", "PC Gamer"], ["footage-1", "Game Informer"]],
+      groups: [[category, expect.any(String), [
+        ["o1", 0, observations[0]![0]!.text],
+        ["o3", 1, observations[1]![1]!.text],
+        ["o4", 1, observations[1]![2]!.text],
+        ["o5", 1, observations[1]![3]!.text],
+      ]]],
+    });
+    const sources = synthesisEvidence({ messages: [{ role: "user", content: requestPrompt }] });
+    const [firstUrl, secondUrl] = sources.map(({ sourceUrl }) => sourceUrl);
+    const overview = await getMediaOverview(database.db, CYBERPUNK, { includeUnpublished: true });
+    expect(overview?.statements).toEqual([{ text: platform, sourceUrls: [firstUrl, secondUrl] }]);
+    expect(overview?.categories.find(({ name }) => name === category)?.findings).toEqual([
+      { text: swap, sourceUrls: [firstUrl, secondUrl] },
+      { text: gap, sourceUrls: [secondUrl] },
+    ]);
+  } finally {
+    database.cleanup();
+  }
+});
+
+test.each([SOURCE_COVERAGE_SYNTHESIS_VERSION, FIRST_SOURCE_COVERAGE_SYNTHESIS_VERSION, SETTING_TAG_SYNTHESIS_VERSION, BROWSE_INDEX_SYNTHESIS_VERSION])("%s settles setting and packaging tags before persisting memberships", async (configVersion) => {
   const database = openTestDatabase("vaporstats-setting-tags-");
   const identity = "retained-port-review";
   const premise = "The player chooses a background that changes the opening missions.";
@@ -1056,6 +1135,7 @@ test.each([SOURCE_COVERAGE_SYNTHESIS_VERSION, SETTING_TAG_SYNTHESIS_VERSION, BRO
       async complete(request) {
         const prompt = request.messages[0]!.content;
         expect(prompt.includes("Edit the tag list as a browse index")).toBe(true);
+        expect(prompt.includes("Compare evidence across outlets before drafting")).toBe(configVersion === SOURCE_COVERAGE_SYNTHESIS_VERSION);
         expect(prompt.includes("“Cyberpunk” or “Futuristic”, without appending “setting”")).toBe(configVersion !== BROWSE_INDEX_SYNTHESIS_VERSION);
         expect(prompt.includes("Omit labels that merely list a specific DLC")).toBe(configVersion !== BROWSE_INDEX_SYNTHESIS_VERSION);
         const sources = synthesisEvidence(request);

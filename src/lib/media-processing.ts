@@ -36,6 +36,7 @@ import {
   BROWSE_INDEX_SYNTHESIS_VERSION,
   SETTING_TAG_SYNTHESIS_VERSION,
   SOURCE_COVERAGE_SYNTHESIS_VERSION,
+  FIRST_SOURCE_COVERAGE_SYNTHESIS_VERSION,
   COMPOUND_BROWSE_TAG_SYNTHESIS_VERSION,
   CONCISE_BROWSE_TAG_SYNTHESIS_VERSION,
   CONTROLLER_TAG_SYNTHESIS_VERSION,
@@ -151,11 +152,12 @@ const FIRST_CLAUSE_VERSION = "media-synthesis-2026-11-25-v12";
 const REVIEW_SCOPE_CLAUSE_VERSION = "media-synthesis-2026-11-25-v13";
 const SOURCE_GROUNDED_CLAUSE_VERSION = "media-synthesis-2026-11-25-v14";
 const SYNTHESIS_CONFIG_VERSION = SOURCE_COVERAGE_SYNTHESIS_VERSION;
-const RETAINED_OPENROUTER_SYNTHESIS_VERSIONS = [SETTING_TAG_SYNTHESIS_VERSION, BROWSE_INDEX_SYNTHESIS_VERSION, COMPOUND_BROWSE_TAG_SYNTHESIS_VERSION, TRANSFERABLE_BROWSE_TAG_SYNTHESIS_VERSION, CONCISE_BROWSE_TAG_SYNTHESIS_VERSION, TAG_FIRST_SYNTHESIS_VERSION, PREVIEW_SCOPE_SYNTHESIS_VERSION, REVIEW_SCOPE_CLAUSE_VERSION, SOURCE_GROUNDED_CLAUSE_VERSION, PREMISE_FIRST_SYNTHESIS_VERSION, RELEASE_GROUNDED_SYNTHESIS_VERSION, SHORT_PREMISE_SYNTHESIS_VERSION, TECHNICAL_TIMING_SYNTHESIS_VERSION, DISCOVERY_LABEL_SYNTHESIS_VERSION, AUTHORED_TAG_SYNTHESIS_VERSION, CONTROLLER_TAG_SYNTHESIS_VERSION, ARTICLE_TAG_SYNTHESIS_VERSION, BROWSE_TAG_SYNTHESIS_VERSION, DISCOVERY_TRAIT_SYNTHESIS_VERSION];
+const RETAINED_OPENROUTER_SYNTHESIS_VERSIONS = [FIRST_SOURCE_COVERAGE_SYNTHESIS_VERSION, SETTING_TAG_SYNTHESIS_VERSION, BROWSE_INDEX_SYNTHESIS_VERSION, COMPOUND_BROWSE_TAG_SYNTHESIS_VERSION, TRANSFERABLE_BROWSE_TAG_SYNTHESIS_VERSION, CONCISE_BROWSE_TAG_SYNTHESIS_VERSION, TAG_FIRST_SYNTHESIS_VERSION, PREVIEW_SCOPE_SYNTHESIS_VERSION, REVIEW_SCOPE_CLAUSE_VERSION, SOURCE_GROUNDED_CLAUSE_VERSION, PREMISE_FIRST_SYNTHESIS_VERSION, RELEASE_GROUNDED_SYNTHESIS_VERSION, SHORT_PREMISE_SYNTHESIS_VERSION, TECHNICAL_TIMING_SYNTHESIS_VERSION, DISCOVERY_LABEL_SYNTHESIS_VERSION, AUTHORED_TAG_SYNTHESIS_VERSION, CONTROLLER_TAG_SYNTHESIS_VERSION, ARTICLE_TAG_SYNTHESIS_VERSION, BROWSE_TAG_SYNTHESIS_VERSION, DISCOVERY_TRAIT_SYNTHESIS_VERSION];
 
 function synthesisClauseVersion(configVersion: string) {
   switch (configVersion) {
-    case SOURCE_COVERAGE_SYNTHESIS_VERSION: return "v28";
+    case SOURCE_COVERAGE_SYNTHESIS_VERSION:
+    case FIRST_SOURCE_COVERAGE_SYNTHESIS_VERSION: return "v28";
     case SETTING_TAG_SYNTHESIS_VERSION:
     case BROWSE_INDEX_SYNTHESIS_VERSION:
     case COMPOUND_BROWSE_TAG_SYNTHESIS_VERSION:
@@ -636,15 +638,47 @@ ${compact}
 `;
 }
 
+function sharedTopicEvidenceIndex({ evidence, choices }: ReturnType<typeof synthesisSelections<ReturnType<typeof effectiveObservationSources>[number]>>): string {
+  type Row = [observationId: string, sourceIndex: number, text: string];
+  const sources = evidence.map(({ sourceIdentity, outlet }) => [sourceIdentity, outlet] as const);
+  const groups: Array<[section: string, scopeGroup: string, rows: Row[]]> = [];
+  for (const section of [...MEDIA_CATEGORY_NAMES, "pros", "cons"] as const) {
+    const eligible = new Set(choices.get(section));
+    const byScope = new Map<string, Row[]>();
+    for (const [sourceIndex, { observations }] of evidence.entries()) {
+      for (const { selectionId, scopeGroup, text } of observations) {
+        if (!scopeGroup || !eligible.has(selectionId)) continue;
+        const rows = byScope.get(scopeGroup) ?? [];
+        rows.push([selectionId, sourceIndex, text.length > 240 ? text.slice(0, 240) + "…" : text]);
+        byScope.set(scopeGroup, rows);
+      }
+    }
+    for (const [scopeGroup, rows] of byScope) {
+      if (new Set(rows.map(([, sourceIndex]) => sources[sourceIndex]![1])).size > 1) {
+        groups.push([section, scopeGroup, rows]);
+      }
+    }
+  }
+  if (!groups.length) return "";
+  const index = JSON.stringify({ sources, groups });
+  if (Buffer.byteLength(index) > 12_000) return "";
+  return `Shared-topic evidence index. Sources are [sourceIdentity, outlet]. Groups are [section, scopeGroup, rows], with rows [observationId, zero-based source index, excerpt]. Compare rows for candidates and read the full article evidence below to verify scope and wording.
+${index}
+`;
+}
+
 function makeSynthesisRequest(appid: number, name: string, version: NonNullable<ReturnType<typeof synthesisClauseVersion>>, selections: ReturnType<typeof synthesisSelections<ReturnType<typeof effectiveObservationSources>[number]>>, configVersion: string): OpenRouterChatRequest {
   const sourceCoverage = version === "v28";
+  const sharedTopics = configVersion === SOURCE_COVERAGE_SYNTHESIS_VERSION;
   const settingTags = sourceCoverage || configVersion === SETTING_TAG_SYNTHESIS_VERSION;
   const browseIndex = settingTags || configVersion === BROWSE_INDEX_SYNTHESIS_VERSION;
   const compoundBrowseTags = browseIndex || configVersion === COMPOUND_BROWSE_TAG_SYNTHESIS_VERSION;
   const shortLead = !sourceCoverage && (usesTechnicalTiming(version) || configVersion === SHORT_PREMISE_SYNTHESIS_VERSION);
   const releaseGroundedLead = version === "v16" || usesTechnicalTiming(version);
   const request = chatRequest(SYNTHESIS_MAX_OUTPUT_TOKENS, { role: "user", content: `Synthesize the current assessments for ${name || `game ${appid}`}: each outlet's initial assessment (pass "initial") and any later assessment by an outlet already represented (pass "later")${sourceCoverage ? ' and pre-release reporting (pass "preview")' : ""}. A later article from the same outlet is that outlet's own follow-up and adds no separate endorsement. A null publishedAt is an unknown date.
-Return JSON matching the response schema. ${usesTagFirst(version) ? "Select and write tags first, then compose the prose. " : ""}${version === "v15" || releaseGroundedLead ? `Compose one short, connected Overview paragraph in statements, in reading order. Open with the game's name and its premise: the player role, setting, goal or stakes whenever the observations support them. Then show what play involves through a concrete choice, loop or mechanic. Use the most identifying supported facts available, even if the evidence is sparse. Mention a significant flaw after the premise and gameplay only when it materially affects the experience, preserving its scope. Use transitions that connect the sentences. Avoid a list of stand-alone remarks, generic praise, or technical details better suited to the topic sections.
+${sharedTopics ? `Compare evidence across outlets before drafting. Look for the narrow, useful fact each selected observation establishes at the same scope. For example, if footage in two articles shows players making temporary bridges, cite both for “The footage showed players making temporary bridges.” If only one shows that freezing water forms a bridge, give that method its own clause with its own citation when it adds useful detail. Use scope and topic to find candidates and verify every citation against its full observation. Cite shared footage as footage. Repeated coverage of a single demonstration establishes what was shown there.
+Read the whole article array for distinctive contributions even when only one source has an observation in that scope. Choose details that add different mechanics, examples, or world facts. Give successive steps of one example space in its topic when the lead can cover more of the game.
+` : ""}Return JSON matching the response schema. ${usesTagFirst(version) ? "Select and write tags first, then compose the prose. " : ""}${version === "v15" || releaseGroundedLead ? `Compose one short, connected Overview paragraph in statements, in reading order. Open with the game's name and its premise: the player role, setting, goal or stakes whenever the observations support them. Then show what play involves through a concrete choice, loop or mechanic. Use the most identifying supported facts available, even if the evidence is sparse. Mention a significant flaw after the premise and gameplay only when it materially affects the experience, preserving its scope. Use transitions that connect the sentences. Avoid a list of stand-alone remarks, generic praise, or technical details better suited to the topic sections.
 Each statements entry is a contiguous citation span of the paragraph. Include the punctuation that belongs at the end of that span. Split where the supporting evidence changes, including within a sentence when needed. Every cited observation must support the whole span's factual claim. Use finding, storyWorld and gameplay observations in statements. ${sourceCoverage ? "The typed storyWorld and gameplay observations can also support the corresponding Story & world and Gameplay & systems topics." : "The typed storyWorld and gameplay observations can support the lead only."} Include every independent article that supports the exact shared claim and scope, even if it uses a different observation kind or wording. A same-outlet follow-up can support its own facts but does not count as independent corroboration.${releaseGroundedLead ? `
 Build the lead around the strongest release-grounded premise or stakes. Read across the available articles to find adjacent, complementary facts for the next sentence. Prefer a character's goal, the consequences of a choice, or a concrete example of how you play. Leave isolated trivia and action budgets to the topics. Use everyday language where possible and connect ideas only where the evidence supports the connection. If only a preview supplies an illustrative detail, separate it from release claims and state its qualification once in natural prose.
 For each citation span, choose one scopeGroup first. All observationIds for that span must be from that exact group, even when other observations describe the same mechanic. When release evidence fully supports the claim, use the release group alone and leave out preview IDs. If only historical evidence supports it, keep its qualification in the prose. Do not borrow platform or build wording from source metadata or incidental observations when the selected observation's qualifiers do not require it. Before returning, check every span for scopeGroup consistency and remove any ID that supports only one part of it; split separately supported facts into adjacent spans.` : ""}
@@ -674,6 +708,15 @@ Only AFTER drafting that paragraph, divide it into citation spans. Different par
 ` : ""}${version === "v19" || usesAuthoredTags(version) ? "When a source describes the effect of a tested patch, include the observed change and any remaining problems as a separate technical finding with that source’s own citation and timing. Prioritize this over incidental interface complaints. Mention each hardware configuration only once.\n" : ""}${selections.evidence.some(({ pass }) => pass === "preview") ? usesPreviewScope(version) ? `Use each observation’s previewScope to frame pre-release claims in natural prose. For a developer statement, name the supplied attribution and say what that speaker said or plans. Claims from the same article can have different scopes. Describe plans as announced, details observed in a demo or trailer as shown there, and play impressions as firsthand only when the source played the game. Hands-off reporting alone does not prove that a particular feature was shown in a demo. In the lead, establish the scope on the first span of each run of adjacent spans with the same preview scope and cited articles. Carry it through the next span in that run without repeating the label. Reintroduce it when the evidence switches, and make every topic, pro, and con independently clear. Keep other material qualifiers. Leave the generic word "preview" out of qualifier lists when the prose already sets the scope.
 For example, if only an announcement establishes the setting and only the hands-off demo shows stealth and mission choice, write separate spans: "The announcement sets the game in a flooded town." [setting announcement] "A hands-off demo showed how you slip through empty streets" [demo stealth] "and choose which mission to take next." [demo mission choice]. Attach the announcement only to the setting span. Even within a sentence, use only the IDs establishing the entire span at its stated scope.
 ` : "Describe announced features as announced and material shown in trailers as shown. Use hands-on language only when the source played the game, and keep its preview context.\n" : ""}${selections.evidence.some(({ affiliatedInterview }) => affiliatedInterview) ? "For claims grounded in GameSpot developer interviews, use the per-observation previewEvidence attribution to identify the developer in the prose, including each lead claim. Treat the interviews as developer accounts. A second outlet quoting the same developer adds no independent corroboration.\n" : ""}${JSON.stringify(selections.evidence.map(({ observations, editorialOmissions: _editorialOmissions, legacySimilarityInputs: _legacySimilarityInputs, ...source }) => ({ ...source, extraction: { observations } })))}` });
+  if (sharedTopics) {
+    const index = sharedTopicEvidenceIndex(selections);
+    const message = request.messages[0]!;
+    const firstLineEnd = message.content.indexOf("\n") + 1;
+    const indexed = { ...request, messages: [{ ...message,
+      content: message.content.slice(0, firstLineEnd) + index + message.content.slice(firstLineEnd),
+    }] };
+    if (estimatedInputTokens(indexed) <= OPENROUTER_MAX_INPUT_TOKENS) request.messages = indexed.messages;
+  }
   if (usesTagFirst(version)) {
     const index = synthesisTagIndex(selections);
     const message = request.messages[0]!;
