@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
 import { MediaSources } from "../src/components/media-sources";
 import { getMediaSources } from "../src/lib/media-discovery";
+import { getMediaOverview } from "../src/lib/media-overview";
 import { authorizeMediaProcessing } from "../src/lib/media-processing";
 import { changeMediaWatch, PREVIEW_CEILING } from "../src/lib/media-watchlist";
 import { approvedGameSpotVideos, readGameSpotCaptions } from "../src/lib/media-video";
@@ -331,4 +332,121 @@ test("a verified English preview video can supply reporting without an interview
   })]);
   const extraction = openRouter.requests.find(({ stage }) => stage === "extraction");
   expect(extraction?.body.messages[0]?.content).toContain("Distinguish the outlet's reporting from developer statements.");
+});
+
+test("Warlock preview synthesis serves shared demo evidence and distinct scoped gameplay and story details", async () => {
+  // Synthetic article excerpts model the shape of Warlock's public preview coverage.
+  const articles = [
+    {
+      domain: "eurogamer.net",
+      url: "https://eurogamer.net/articles/warlock-demo",
+      title: `${TITLE} Preview`,
+      observations: [
+        { ...mediaObservation(APPID, "environment", "finding", "Magic interacts with the environment.", "In the demo, a spell interacted with the environment by moving water."), previewEvidence: { scope: "demo" } },
+        { ...mediaObservation(APPID, "lantern", "gameplay", "At Gamescom, thrown lanterns burn brambles.", "The Gamescom demo showed a thrown lantern setting brambles on fire."), previewEvidence: { scope: "demo" } },
+      ],
+    },
+    {
+      domain: "gameinformer.com",
+      url: "https://gameinformer.com/warlock-reveal",
+      title: `${TITLE} Announced`,
+      observations: [
+        { ...mediaObservation(APPID, "environment", "gameplay", "Spells interact with the surroundings.", "The reveal footage showed magic interacting with the surroundings."), previewEvidence: { scope: "demo" } },
+        { ...mediaObservation(APPID, "premise", "storyWorld", "Kaatri makes a pact with Tasha to find a missing person.", "The announcement introduces Kaatri, who makes a pact with Tasha to find a missing person."), previewEvidence: { scope: "announcement" } },
+      ],
+    },
+    {
+      domain: "rpgsite.net",
+      url: "https://rpgsite.net/warlock-preview",
+      title: `${TITLE} Preview`,
+      observations: [
+        { ...mediaObservation(APPID, "combat", "gameplay", "Kaatri fights with a sword and spells.", "The demo showed Kaatri alternating sword strikes with spells."), previewEvidence: { scope: "demo" } },
+        { ...mediaObservation(APPID, "setting", "storyWorld", "Invoke says Kaatri's search takes her to a port town.", "Invoke says Kaatri's search takes her to a port town."), previewEvidence: DEVELOPER_EVIDENCE },
+      ],
+    },
+  ];
+  const { db, tick, native, openRouter, tavily, directory } = await fixture(true, (url) => {
+    const article = articles.find((entry) => entry.url === url);
+    if (article) return new Response(discoveryArticleHtml(APPID, article.title, {
+      body: `${TITLE} was presented at Gamescom. ${article.observations.map(({ quote }) => quote).join(" ")}`,
+      author: "Fixture journalist",
+    }));
+  });
+  await unlink(`${directory}/${APPID}.json`);
+  tavily.results = ({ domain }) => articles.filter((article) => article.domain === domain).map(({ url }) => ({ url }));
+  openRouter.onChat = ({ stage, body }) => {
+    if (stage === "extraction") {
+      const article = articles.find(({ observations }) => body.messages[1]!.content.includes(observations[0]!.quote))!;
+      openRouter.output("extraction", { observations: article.observations });
+      return;
+    }
+    expect(body.messages[0]!.content).toContain("read the observations from every article");
+    expect(body.messages[0]!.content).toContain("move its successive steps to the relevant topic");
+    const sources = synthesisEvidence(body);
+    expect(sources).toHaveLength(3);
+    const [euro, informer, rpg] = articles.map(({ url }) => sources.find(({ sourceUrl }) => sourceUrl === url)!);
+    const euroMagic = synthesisSelectionId(euro!, "environment");
+    const revealMagic = synthesisSelectionId(informer!, "environment");
+    const premise = synthesisSelectionId(informer!, "premise");
+    const combat = synthesisSelectionId(rpg!, "combat");
+    const lantern = synthesisSelectionId(euro!, "lantern");
+    const setting = synthesisSelectionId(rpg!, "setting");
+    const { json_schema: { schema } } = body.response_format as { json_schema: { schema: {
+      properties: { categories: { properties: Record<string, { items: { properties: { observationIds: { items: { enum: string[] } } } } }> } };
+    } } };
+    const topics = schema.properties.categories.properties;
+    expect(topics["Gameplay & systems"]!.items.properties.observationIds.items.enum).toEqual(expect.arrayContaining([euroMagic, revealMagic, combat, lantern]));
+    expect(topics["Story & world"]!.items.properties.observationIds.items.enum).toEqual(expect.arrayContaining([premise, setting]));
+    openRouter.output("synthesis", {
+      ...emptySynthesisSelection(sources),
+      statements: [
+        { text: "The Warlock: Dungeons & Dragons announcement introduces Kaatri, who makes a pact with Tasha to find a missing person.", observationIds: [premise] },
+        { text: "The demo showed how magic interacts with the environment.", observationIds: [euroMagic, revealMagic] },
+      ],
+      categories: {
+        "Gameplay & systems": [
+          { text: "In the Gamescom demo, thrown lanterns set brambles on fire.", observationIds: [lantern] },
+          { text: "In the BlizzCon demo, Kaatri fights with a sword.", observationIds: [combat] },
+          { text: "At BlizzCon, the demo showed Kaatri fighting with a sword.", observationIds: [combat] },
+          { text: "BlizzCon’s demo showed Kaatri fighting with a sword.", observationIds: [combat] },
+          { text: "The demo showed Kaatri alternating sword strikes with spells.", observationIds: [combat] },
+          { text: "The demo showed Kaatri making a pact.", observationIds: [premise, revealMagic] },
+        ],
+        "Story & world": [
+          { text: "Invoke says Kaatri's search takes her to a port town.", observationIds: [setting] },
+          { text: "In the BlizzCon demo, Kaatri makes a pact.", observationIds: [premise] },
+          { text: "The Gamescom demo showed Kaatri in a port town.", observationIds: [setting] },
+          { text: "Invoke says Kaatri makes a pact with Tasha.", observationIds: [setting, premise] },
+        ],
+      },
+    });
+  };
+  await tick();
+  const saved = native.query<{ output_json: string }, []>("SELECT output_json FROM media_game_overviews WHERE active = 1").get()!;
+  const overview = JSON.parse(saved.output_json);
+  expect(overview.observationOmissions).toEqual([
+    { section: "Gameplay & systems", reason: "cited observation does not identify the named demonstration" },
+    { section: "Gameplay & systems", reason: "cited observation does not identify the named demonstration" },
+    { section: "Gameplay & systems", reason: "cited observation does not identify the named demonstration" },
+    { section: "Gameplay & systems", reason: "referenced observation has a different evidence category" },
+    { section: "Story & world", reason: "claim describes a demonstration outside its evidence scope" },
+    { section: "Story & world", reason: "claim describes a demonstration outside its evidence scope" },
+    { section: "Story & world", reason: "claim combines different evidence scopes" },
+  ]);
+  expect(overview.statements.map(({ sourceUrls }: { sourceUrls: string[] }) => [...sourceUrls].sort())).toEqual([
+    [articles[1]!.url],
+    [articles[0]!.url, articles[1]!.url],
+  ]);
+  const published = await getMediaOverview(db, APPID);
+  expect(published?.composedLead).toBe(true);
+  expect(published?.categories.map(({ name, findings }) =>
+    [name, findings.map(({ text, sourceUrls }) => [text, sourceUrls])])).toEqual([
+    ["Gameplay & systems", [
+      ["In the Gamescom demo, thrown lanterns set brambles on fire.", [articles[0]!.url]],
+      ["The demo showed Kaatri alternating sword strikes with spells.", [articles[2]!.url]],
+    ]],
+    ["Story & world", [
+      ["Invoke says Kaatri's search takes her to a port town.", [articles[2]!.url]],
+    ]],
+  ]);
 });

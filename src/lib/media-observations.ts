@@ -4,7 +4,7 @@ import { hasDeveloperCaptionEvidence } from "./media-video";
 
 const kinds = ["finding", "pro", "con", "tag", "gameplay", "storyWorld"] as const;
 type ObservationKind = (typeof kinds)[number];
-export type ClauseVersion = "v12" | "v13" | "v14" | "v15" | "v16" | "v18" | "v19" | "v20" | "v21" | "v22" | "v23" | "v24" | "v25" | "v26" | "v27";
+export type ClauseVersion = "v12" | "v13" | "v14" | "v15" | "v16" | "v18" | "v19" | "v20" | "v21" | "v22" | "v23" | "v24" | "v25" | "v26" | "v27" | "v28";
 const categoryNames = new Set<string>(MEDIA_CATEGORY_NAMES);
 
 export interface MediaObservation {
@@ -342,7 +342,7 @@ function discoveryTagText(observation: MediaObservation): string {
 function isDiscoveryLabel(value: unknown, version?: ClauseVersion): value is string {
   if (typeof value !== "string" || !normalizeMediaTag(value)) return false;
   const label = value.normalize("NFKC").trim();
-  const phrase = version === "v27" ? label.replace(/ \([^()]+\)$/, "") : label;
+  const phrase = (version === "v27" || version === "v28") ? label.replace(/ \([^()]+\)$/, "") : label;
   return label.split(/\s+/).length <= 8
     && !phrase.includes(",")
     && !/[!?;:{}<>`\p{Cc}]|\.\s|\.$/u.test(label)
@@ -379,6 +379,12 @@ function editorialQuestion({ reason, trigger }: DisplayIssue): string {
 
 function isComposedLead(version?: ClauseVersion): boolean {
   return version === "v15" || version === "v16" || version === "v18" || version === "v19" || usesAuthoredTags(version);
+}
+
+function typedTopic(source: ObservationSource, observation: MediaObservation, version?: ClauseVersion): EditorialSection | undefined {
+  if (version !== "v28" || source.legacySimilarityInputs) return undefined;
+  if (observation.kind === "gameplay") return "Gameplay & systems";
+  if (observation.kind === "storyWorld") return "Story & world";
 }
 
 function canSupportLead(source: ObservationSource, observation: MediaObservation, version?: ClauseVersion): boolean {
@@ -420,6 +426,8 @@ export function synthesisSelections<T extends ObservationSource>(
       const sections: EditorialSection[] = observation.kind === "finding"
         ? ["statements", observation.category as (typeof MEDIA_CATEGORY_NAMES)[number]]
         : [similarity ? "statements" : observation.kind === "pro" ? "pros" : observation.kind === "con" ? "cons" : "tags"];
+      const topic = typedTopic(source, observation, clauses);
+      if (topic) sections.push(topic);
       const tagFinding = observation.kind === "finding" && canSupportTag(observation, clauses);
       if (tagFinding) sections.push("tags");
       const ref = { sourceIdentity: source.sourceIdentity, observationId: observation.id };
@@ -544,7 +552,7 @@ export function usesTagFirst(version?: ClauseVersion): boolean {
 }
 
 export function usesPreviewScope(version?: ClauseVersion): boolean {
-  return version === "v26" || version === "v27";
+  return version === "v26" || version === "v27" || version === "v28";
 }
 
 export function usesBrowseTags(version?: ClauseVersion): boolean {
@@ -568,8 +576,8 @@ export function usesTechnicalTiming(version?: ClauseVersion): boolean {
 function observationScope(source: ObservationSource, observation: MediaObservation, version: ClauseVersion) {
   if (version === "v14" || isComposedLead(version)) {
     if (usesAuthoredTags(version) && observation.kind === "tag") return authoredTagScope(source, observation, version);
-    const scope = sourceGroundedScope(source, observation, usesTechnicalTiming(version));
     const preview = usesPreviewScope(version) ? claimPreviewScope(source, observation) : undefined;
+    const scope = sourceGroundedScope(source, observation, usesTechnicalTiming(version), version === "v28" && preview !== undefined);
     const evidence = observation.previewEvidence;
     const developer = evidence?.scope === "developer statement" ? evidence.attribution.toLowerCase() : undefined;
     return preview ? { ...scope, key: JSON.stringify([scope.key, preview, developer]) } : scope;
@@ -726,12 +734,20 @@ function classifyVersionEvidence(excerpt: string): VersionEvidence {
 
 // Use the facts derived from the validated quote at extraction. Older
 // extractions can only attest to what their accepted wording says.
-function sourceGroundedScope(source: ObservationSource, observation: MediaObservation, includeTechnicalTiming = false) {
+function sourceGroundedScope(source: ObservationSource, observation: MediaObservation, includeTechnicalTiming = false, separatePreviewScope = false) {
   const { observed, distinctions: labels, technical: legacyTechnical } = observation.versionEvidence ?? classifyVersionEvidence(observation.text);
   const timing = includeTechnicalTiming ? observationTiming(observation) : undefined;
   const technical = includeTechnicalTiming ? Boolean(timing) || PORT_FEATURE.test(observation.text) : legacyTechnical;
   const distinctions = versionMarkers(labels.join(" "));
-  const context = versionMarkers([...observed, ...observation.qualifiers, source.editionContext?.build ?? ""].join(" "));
+  // When claim-level preview scope is tracked separately, incidental preview
+  // labels from different articles should not split otherwise compatible claims.
+  const claimQualifiers = separatePreviewScope
+    ? observation.qualifiers.filter((qualifier) => !isPreviewCoverageLabel(qualifier, "developer interview")
+      && !isPreviewCoverageLabel(qualifier, "developer statement")
+      && !reportedPreviewScopes.some((scope) => isPreviewCoverageLabel(qualifier, scope)))
+    : observation.qualifiers;
+  const context = versionMarkers([...observed, ...claimQualifiers, source.editionContext?.build ?? ""].join(" "));
+  if (separatePreviewScope) context.delete("preview");
   if (timing) {
     for (const markers of [distinctions, context]) {
       for (const [key, label] of markers) {
@@ -748,7 +764,7 @@ function sourceGroundedScope(source: ObservationSource, observation: MediaObserv
       if (!required.has(key)) required.set(key, label);
     }
   }
-  const otherQualifiers = observation.qualifiers.filter((qualifier) =>
+  const otherQualifiers = claimQualifiers.filter((qualifier) =>
     (!timing || !timingMarkers(qualifier).size)
     && qualifier.replace(VERSION_MARKER, "").replace(/\b(?:at|in|on|with|the|reviewed|version|build|port|platform|release|and)\b|[(),]/gi, "").trim() !== "");
   const qualifiers = [...otherQualifiers, ...required.values(), ...(timing ?? [])];
@@ -768,7 +784,7 @@ function authoredTagScope(source: ObservationSource, observation: MediaObservati
   const scope = sourceGroundedScope(source, observation, true);
   const byScope = new Map<string, string>();
   for (const qualifier of [...observation.qualifiers, ...scope.qualifiers]) {
-    const context = version === "v27" ? withoutTagCoverageQualifiers(qualifier) : qualifier;
+    const context = (version === "v27" || version === "v28") ? withoutTagCoverageQualifiers(qualifier) : qualifier;
     const material = usesBrowseTags(version) ? withoutHistoricalTagContext(context) : context;
     if (!material) continue;
     const versions = versionMarkers(material);
@@ -964,12 +980,13 @@ export function validateObservationSynthesis(
     if (support.some(({ source, observation }) => section === "statements"
       ? !canSupportLead(source, observation, clauses)
       : kind === "tag" ? !canSupportTag(observation, clauses)
-      : observation.kind !== kind || (category !== undefined && category !== observation.category))) {
+      : typedTopic(source, observation, clauses) !== section
+        && (observation.kind !== kind || (category !== undefined && category !== observation.category)))) {
       omit(section, "referenced observation has a different evidence category", refs);
       return [];
     }
     const authoredTag = usesAuthoredTags(clauses) && kind === "tag";
-    const label = authoredTag && clauses === "v27" ? withoutTagCoverageWording(entry.label) : entry.label;
+    const label = authoredTag && (clauses === "v27" || clauses === "v28") ? withoutTagCoverageWording(entry.label) : entry.label;
     if (authoredTag && !isDiscoveryLabel(label, clauses)) {
       omit(section, "tag label must be a concise discovery phrase", refs);
       return [];
@@ -982,8 +999,17 @@ export function validateObservationSynthesis(
       return [];
     }
     const evidence = support[0]!.observation.previewEvidence;
-    if (preview && evidence && preview !== "demo" && DEMO_WORDING.test(matchingText)) {
+    const namedDemos = clauses === "v28" && preview
+      ? Array.from(matchingText.matchAll(/\b(?!(?:At|In|During|The|A|An)\b)([A-Z][\w-]*(?: (?!The\b)[A-Z][\w-]*| \d{4}){0,3})(?:[’']s|,? (?:a|the|its))? (?:demo|demonstration|trailer|footage)\b/g), (match) => match[1]!)
+      : [];
+    const describesDemo = DEMO_WORDING.test(matchingText) || namedDemos.length > 0;
+    if (preview && (evidence || namedDemos.length) && preview !== "demo" && describesDemo) {
       omit(section, "claim describes a demonstration outside its evidence scope", refs);
+      return [];
+    }
+    if (namedDemos.some((event) => support.some(({ observation }) =>
+      ![observation.text, ...observation.qualifiers].some((detail) => contains(detail, event))))) {
+      omit(section, "cited observation does not identify the named demonstration", refs);
       return [];
     }
     if (preview === "developer statement" && evidence?.scope === "developer statement"
@@ -1067,6 +1093,7 @@ export function validateObservationSynthesis(
     const qualifiers = scopes[0]?.qualifiers ?? [];
     if ((clauses === "v14" || isComposedLead(clauses)) && semantic) {
       const supported = new Set(versionMarkers(qualifiers.join(" ")).keys());
+      if (clauses === "v28" && preview && PREVIEW_WORDING[preview].test(matchingText)) supported.add("preview");
       const unsupported = [...versionMarkers(matchingText)].find(([key, label]) =>
         !supported.has(key) && (!timing || !timingMarkers(label).size));
       if (unsupported) {
@@ -1094,7 +1121,7 @@ export function validateObservationSynthesis(
     const sourceUrls = [...new Set(support.map(({ source }) => source.sourceUrl))];
     const previewKey = preview ? JSON.stringify([preview, [...sourceUrls].sort(),
       evidence?.scope === "developer statement" ? evidence.attribution : undefined]) : undefined;
-    const needsPreviewLabel = preview && !PREVIEW_WORDING[preview].test(wording)
+    const needsPreviewLabel = preview && !PREVIEW_WORDING[preview].test(wording) && !(preview === "demo" && describesDemo)
       && (section !== "statements" || previewKey !== previousLeadPreview);
     const sourceHasOtherPreviewScope = support[0]!.source.previewScope;
     const proseQualifiers = preview
@@ -1122,7 +1149,7 @@ export function validateObservationSynthesis(
     if (section === "statements") previousLeadPreview = previewKey;
     const finding = { text, sourceUrls, ...(contested ? { contested } : {}), ...(edition ? { edition } : {}), observationRefs: support.map(({ source, observation }) => ({ sourceIdentity: source.sourceIdentity, observationId: observation.id })) };
     if (preview) {
-      previewDedupKeys.set(finding, JSON.stringify([preview, withoutPreviewQualifierList(text, preview).toLowerCase().replace(/[.!?]+$/, "")]));
+      previewDedupKeys.set(finding, JSON.stringify([clauses === "v28" ? scopes[0]?.key : preview, withoutPreviewQualifierList(text, preview).toLowerCase().replace(/[.!?]+$/, "")]));
     }
     return [finding];
   }

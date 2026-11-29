@@ -880,6 +880,34 @@ function names(text: string, name: EntityName): boolean {
   return nameSpans(text, [name]).length > 0;
 }
 
+/** The text joined directly to a name by the preceding subtitle separator. */
+function precedingTitlePart(text: string, start: number): string | null {
+  const parts = text.slice(0, start).split(SUBTITLE_SEPARATOR);
+  if (parts.length < 2 || parts.at(-1)!.trim()) return null;
+  const prefix = parts.at(-2)!.trim();
+  return prefix.replace(/^(?:(?:we|i|our|my) )?(?:review|preview|played|hands-on)(?: of| with)?(?:\s+|$)/, "").trim() || null;
+}
+
+/**
+ * A headline can embed an entity name as another game's subtitle. Treat it
+ * as such when the article repeats the compound name and never names the
+ * entity independently. `articleText` excludes a repeated headline.
+ */
+function isSubtitleCollision(title: string, articleText: string, name: EntityName): boolean {
+  const titleMatches = nameSpans(title, [name]);
+  return titleMatches.length > 0 && titleMatches.every(([start]) => {
+    const prefix = precedingTitlePart(title, start);
+    if (!prefix) return false;
+    const bodyMatches = nameSpans(articleText, [name]);
+    return bodyMatches.length > 0 && bodyMatches.every(([bodyStart]) => {
+      const bodyPrefix = precedingTitlePart(articleText, bodyStart);
+      if (!bodyPrefix) return false;
+      const [longer, shorter] = bodyPrefix.length >= prefix.length ? [bodyPrefix, prefix] : [prefix, bodyPrefix];
+      return longer.endsWith(shorter) && !/[a-z0-9]/.test(longer[longer.length - shorter.length - 1] ?? "");
+    });
+  });
+}
+
 /** Occurrences of any of `names` in `text`, with overlapping occurrences counted once, and the first one's position. */
 function nameOccurrences(text: string, entityNames: readonly EntityName[]): { count: number; first: number } {
   const spans = nameSpans(text, entityNames);
@@ -951,7 +979,10 @@ function subjectFamily(
  * an entity by its short names (`identifyingNames`).
  */
 function articleSubject(titleLower: string, articleLeadLower: string, bodyLower: string, targets: readonly MediaTarget[], pass: MediaPass): MediaTarget | null {
-  const entityNames = new Map(targets.map((candidate) => [candidate.appid, identifyingNames(candidate, bodyLower, pass)]));
+  const articleText = bodyLower.startsWith(titleLower) ? bodyLower.slice(titleLower.length).trimStart() : bodyLower;
+  const entityNames = new Map(targets.map((candidate) => [candidate.appid,
+    identifyingNames(candidate, bodyLower, pass).filter((name) => !isSubtitleCollision(titleLower, articleText, name)),
+  ]));
   const allTitleMatches = targets.flatMap((candidate) =>
     entityNames.get(candidate.appid)!.filter((name) => names(titleLower, name)).map(({ text: alias }) => {
       const parent = candidate.parentAppid === null ? null : targets.find((item) => item.appid === candidate.parentAppid);

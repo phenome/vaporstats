@@ -1376,3 +1376,7 @@ In this Dungeons & Dragons campaign on the Sword Coast, the traveling party’s 
 <!-- media-amendment f5c522b99b7885c0c66cf5b6c618a6d0ea6561fe2984dfd7ef9a50406b4fdc3f -->
 Melinoë fights her way down through the underworld to confront Chronos, the Titan of Time.
 <!-- /media-amendment -->
+
+<!-- media-amendment 7df797be7701e5579881b250cded2bc68502ecd94121c71fb976907a7906fed6 -->
+Omit: The GamesRadar+ characterization does not establish Grey Harker’s profession.
+<!-- /media-amendment -->
