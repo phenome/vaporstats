@@ -46,7 +46,7 @@ function CitedFindings({
   composedLead?: boolean;
 }) {
   return findings.map((finding, index) => {
-    const wording = composedLead ? finding.text : presentMediaFindingText(finding.text, appid);
+    const wording = presentMediaFindingText(finding.text, appid, { composedLead });
     return (
       <span key={`${finding.text}-${index}`}>
         {index > 0 && " "}
