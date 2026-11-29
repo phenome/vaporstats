@@ -901,8 +901,9 @@ function isSubtitleCollision(title: string, articleText: string, name: EntityNam
     const bodyMatches = nameSpans(articleText, [name]);
     return bodyMatches.length > 0 && bodyMatches.every(([bodyStart]) => {
       const bodyPrefix = precedingTitlePart(articleText, bodyStart);
-      return bodyPrefix !== null && bodyPrefix.endsWith(prefix)
-        && !/[a-z0-9]/.test(bodyPrefix[bodyPrefix.length - prefix.length - 1] ?? "");
+      if (!bodyPrefix) return false;
+      const [longer, shorter] = bodyPrefix.length >= prefix.length ? [bodyPrefix, prefix] : [prefix, bodyPrefix];
+      return longer.endsWith(shorter) && !/[a-z0-9]/.test(longer[longer.length - shorter.length - 1] ?? "");
     });
   });
 }

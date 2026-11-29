@@ -177,7 +177,7 @@ test("reschedules an unstarted initial pass after a Main Released change and sta
   expect(enrollments(database)).toEqual([enrollment(ROOT, START)]);
 });
 
-test.each(["We review", "We played", "Hands-on with"])("rejects a subtitle collision after %s while admitting editorially prefixed headlines", async (prefix) => {
+test.each(["We review", "We played", "Hands-on with", "Our verdict on"])("rejects a subtitle collision after %s while admitting editorially prefixed headlines", async (prefix) => {
   const forest = released(3832200, "Save the Forest");
   const ecoCreatures = released(ROOT, "Eco-Creatures: Save the Forest");
   const database = fixture(forest, ecoCreatures);
