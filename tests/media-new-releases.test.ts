@@ -189,12 +189,12 @@ test("rejects a subtitle collision while admitting older coverage and editoriall
       body: "Eco-Creatures: Save the Forest follows a commander and woodland creatures as they restore the forest and push back an army of robots.",
     }],
     ["www.gamespot.com", {
-      title: "Wild Tactics — Save the Forest Review",
+      title: "We review Wild Tactics — Save the Forest",
       body: "Wild Tactics: Save the Forest has players manage a colony as it is threatened by fires, floods, and attacks by bands of roaming animals.",
     }],
     ["www.ign.com", {
       title: "Review: Save the Forest",
-      body: "The squad tactics make each encounter a test of planning, and the campaign has enough variety to make playing it again worthwhile.",
+      body: "Our review: Save the Forest is a turn-based tactics game. The squad tactics make each encounter a test of planning, and the campaign has enough variety to make playing it again worthwhile.",
     }],
     ["www.pcgamer.com", {
       title: "Into the woods: Save the Forest review",

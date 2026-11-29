@@ -884,7 +884,8 @@ function names(text: string, name: EntityName): boolean {
 function precedingTitlePart(text: string, start: number): string | null {
   const parts = text.slice(0, start).split(SUBTITLE_SEPARATOR);
   if (parts.length < 2 || parts.at(-1)!.trim()) return null;
-  return parts.at(-2)!.trim() || null;
+  const prefix = parts.at(-2)!.trim();
+  return prefix.replace(/^(?:(?:we|i|our|my) )?(?:review|preview|hands-on)(?: of)?(?:\s+|$)/, "").trim() || null;
 }
 
 /**

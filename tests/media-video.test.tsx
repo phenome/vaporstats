@@ -343,7 +343,7 @@ test("Warlock preview synthesis serves shared demo evidence and distinct scoped 
       title: `${TITLE} Preview`,
       observations: [
         { ...mediaObservation(APPID, "environment", "finding", "Magic interacts with the environment.", "In the demo, a spell interacted with the environment by moving water."), previewEvidence: { scope: "demo" } },
-        { ...mediaObservation(APPID, "lantern", "gameplay", "Thrown lanterns burn brambles.", "The demo showed a thrown lantern setting brambles on fire."), previewEvidence: { scope: "demo" } },
+        { ...mediaObservation(APPID, "lantern", "gameplay", "At Gamescom, thrown lanterns burn brambles.", "The Gamescom demo showed a thrown lantern setting brambles on fire."), previewEvidence: { scope: "demo" } },
       ],
     },
     {
@@ -406,11 +406,13 @@ test("Warlock preview synthesis serves shared demo evidence and distinct scoped 
       categories: {
         "Gameplay & systems": [
           { text: "In the Gamescom demo, thrown lanterns set brambles on fire.", observationIds: [lantern] },
+          { text: "In the BlizzCon demo, Kaatri fights with a sword.", observationIds: [combat] },
           { text: "The demo showed Kaatri alternating sword strikes with spells.", observationIds: [combat] },
           { text: "The demo showed Kaatri making a pact.", observationIds: [premise, revealMagic] },
         ],
         "Story & world": [
           { text: "Invoke says Kaatri's search takes her to a port town.", observationIds: [setting] },
+          { text: "In the BlizzCon demo, Kaatri makes a pact.", observationIds: [premise] },
           { text: "The Gamescom demo showed Kaatri in a port town.", observationIds: [setting] },
           { text: "Invoke says Kaatri makes a pact with Tasha.", observationIds: [setting, premise] },
         ],
@@ -421,7 +423,9 @@ test("Warlock preview synthesis serves shared demo evidence and distinct scoped 
   const saved = native.query<{ output_json: string }, []>("SELECT output_json FROM media_game_overviews WHERE active = 1").get()!;
   const overview = JSON.parse(saved.output_json);
   expect(overview.observationOmissions).toEqual([
+    { section: "Gameplay & systems", reason: "cited observation does not identify the named demonstration" },
     { section: "Gameplay & systems", reason: "referenced observation has a different evidence category" },
+    { section: "Story & world", reason: "claim describes a demonstration outside its evidence scope" },
     { section: "Story & world", reason: "claim describes a demonstration outside its evidence scope" },
     { section: "Story & world", reason: "claim combines different evidence scopes" },
   ]);

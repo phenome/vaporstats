@@ -999,10 +999,17 @@ export function validateObservationSynthesis(
       return [];
     }
     const evidence = support[0]!.observation.previewEvidence;
-    const describesDemo = DEMO_WORDING.test(matchingText) || (clauses === "v28"
-      && /\b(?:in|during) (?:an? |the )?(?:[A-Z][\w-]+ ){1,2}(?:demo|demonstration|trailer)\b/.test(matchingText));
-    if (preview && evidence && preview !== "demo" && describesDemo) {
+    const namedDemos = clauses === "v28" && preview
+      ? Array.from(matchingText.matchAll(/\b(?!(?:In|During|The|A|An)\b)([A-Z][\w-]*(?: (?!The\b)[A-Z][\w-]*| \d{4}){0,3}) (?:demo|demonstration|trailer|footage)\b/g), (match) => match[1]!)
+      : [];
+    const describesDemo = DEMO_WORDING.test(matchingText) || namedDemos.length > 0;
+    if (preview && (evidence || namedDemos.length) && preview !== "demo" && describesDemo) {
       omit(section, "claim describes a demonstration outside its evidence scope", refs);
+      return [];
+    }
+    if (namedDemos.some((event) => support.some(({ observation }) =>
+      ![observation.text, ...observation.qualifiers].some((detail) => contains(detail, event))))) {
+      omit(section, "cited observation does not identify the named demonstration", refs);
       return [];
     }
     if (preview === "developer statement" && evidence?.scope === "developer statement"
