@@ -885,7 +885,7 @@ function precedingTitlePart(text: string, start: number): string | null {
   const parts = text.slice(0, start).split(SUBTITLE_SEPARATOR);
   if (parts.length < 2 || parts.at(-1)!.trim()) return null;
   const prefix = parts.at(-2)!.trim();
-  return prefix.replace(/^(?:(?:we|i|our|my) )?(?:review|preview|hands-on)(?: of)?(?:\s+|$)/, "").trim() || null;
+  return prefix.replace(/^(?:(?:we|i|our|my) )?(?:review|preview|played|hands-on)(?: of| with)?(?:\s+|$)/, "").trim() || null;
 }
 
 /**

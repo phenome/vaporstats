@@ -407,6 +407,8 @@ test("Warlock preview synthesis serves shared demo evidence and distinct scoped 
         "Gameplay & systems": [
           { text: "In the Gamescom demo, thrown lanterns set brambles on fire.", observationIds: [lantern] },
           { text: "In the BlizzCon demo, Kaatri fights with a sword.", observationIds: [combat] },
+          { text: "At BlizzCon, the demo showed Kaatri fighting with a sword.", observationIds: [combat] },
+          { text: "BlizzCon’s demo showed Kaatri fighting with a sword.", observationIds: [combat] },
           { text: "The demo showed Kaatri alternating sword strikes with spells.", observationIds: [combat] },
           { text: "The demo showed Kaatri making a pact.", observationIds: [premise, revealMagic] },
         ],
@@ -423,6 +425,8 @@ test("Warlock preview synthesis serves shared demo evidence and distinct scoped 
   const saved = native.query<{ output_json: string }, []>("SELECT output_json FROM media_game_overviews WHERE active = 1").get()!;
   const overview = JSON.parse(saved.output_json);
   expect(overview.observationOmissions).toEqual([
+    { section: "Gameplay & systems", reason: "cited observation does not identify the named demonstration" },
+    { section: "Gameplay & systems", reason: "cited observation does not identify the named demonstration" },
     { section: "Gameplay & systems", reason: "cited observation does not identify the named demonstration" },
     { section: "Gameplay & systems", reason: "referenced observation has a different evidence category" },
     { section: "Story & world", reason: "claim describes a demonstration outside its evidence scope" },

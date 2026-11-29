@@ -177,7 +177,7 @@ test("reschedules an unstarted initial pass after a Main Released change and sta
   expect(enrollments(database)).toEqual([enrollment(ROOT, START)]);
 });
 
-test("rejects a subtitle collision while admitting older coverage and editorially prefixed headlines", async () => {
+test.each(["We review", "We played", "Hands-on with"])("rejects a subtitle collision after %s while admitting editorially prefixed headlines", async (prefix) => {
   const forest = released(3832200, "Save the Forest");
   const ecoCreatures = released(ROOT, "Eco-Creatures: Save the Forest");
   const database = fixture(forest, ecoCreatures);
@@ -189,7 +189,7 @@ test("rejects a subtitle collision while admitting older coverage and editoriall
       body: "Eco-Creatures: Save the Forest follows a commander and woodland creatures as they restore the forest and push back an army of robots.",
     }],
     ["www.gamespot.com", {
-      title: "We review Wild Tactics — Save the Forest",
+      title: `${prefix} Wild Tactics — Save the Forest`,
       body: "Wild Tactics: Save the Forest has players manage a colony as it is threatened by fires, floods, and attacks by bands of roaming animals.",
     }],
     ["www.ign.com", {

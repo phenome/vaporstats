@@ -1000,7 +1000,7 @@ export function validateObservationSynthesis(
     }
     const evidence = support[0]!.observation.previewEvidence;
     const namedDemos = clauses === "v28" && preview
-      ? Array.from(matchingText.matchAll(/\b(?!(?:In|During|The|A|An)\b)([A-Z][\w-]*(?: (?!The\b)[A-Z][\w-]*| \d{4}){0,3}) (?:demo|demonstration|trailer|footage)\b/g), (match) => match[1]!)
+      ? Array.from(matchingText.matchAll(/\b(?!(?:At|In|During|The|A|An)\b)([A-Z][\w-]*(?: (?!The\b)[A-Z][\w-]*| \d{4}){0,3})(?:[’']s|,? (?:a|the|its))? (?:demo|demonstration|trailer|footage)\b/g), (match) => match[1]!)
       : [];
     const describesDemo = DEMO_WORDING.test(matchingText) || namedDemos.length > 0;
     if (preview && (evidence || namedDemos.length) && preview !== "demo" && describesDemo) {
