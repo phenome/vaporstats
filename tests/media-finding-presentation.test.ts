@@ -47,3 +47,23 @@ test.each([
 test("a reviewed legacy wording correction stays with its game", () => {
   expect(presentMediaFindingText("Combat feels fluid and enjoyable on PC (reviewed PC version)", 42)).toBe("Combat feels fluid and enjoyable on PC");
 });
+
+test.each([
+  ["The town is cut off by floods (hands-off preview).", "The town is cut off by floods."],
+  ["You leave port (hands-off demo), then pick a route.", "You leave port, then pick a route."],
+  ["You pick a route (demo).", "You pick a route."],
+  ["You choose a route (hands-off preview, test district only, hands-off demo)!", "You choose a route (test district only)!"],
+  ["Water reflections stuttered (before the Day 1 patch, non-hands-on preview).", "Water reflections stuttered (before the Day 1 patch)."],
+  ["Guay says a ferry is planned (developer statement, hands-off preview).", "Guay says a ferry is planned (developer statement)."],
+  ["The hands-off demo showed the flooded town.", "The hands-off demo showed the flooded town."],
+  ["The demo runs at 30 fps (during the hands-off preview).", "The demo runs at 30 fps (during the hands-off preview)."],
+  ["You pilot a ferry (hands-on preview).", "You pilot a ferry (hands-on preview)."],
+  ["The map filter was exclusive to the preview build (preview build only).", "The map filter was exclusive to the preview build (preview build only)."],
+])("presents incidental hands-off coverage in %s", (saved, expected) => {
+  expect(presentMediaFindingText(saved)).toBe(expected);
+});
+
+test("keeps the composed lead's separate platform qualifiers", () => {
+  expect(presentMediaFindingText("The controls have changed (Switch 2).", 42, { composedLead: true }))
+    .toBe("The controls have changed (Switch 2).");
+});

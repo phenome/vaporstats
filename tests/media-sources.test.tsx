@@ -100,6 +100,7 @@ describe("game media sources", () => {
     const { db, native } = createFixture();
     try {
       await seedGame(db, native);
+      const previewFinding = { text: "You can plan a route through the city (hands-off preview).", sourceUrls: [source.originalUrl] };
       native.prepare(
         "INSERT INTO media_game_overviews (appid, input_identity, model, config_version, output_json) VALUES (?, ?, ?, ?, ?)",
       ).run(
@@ -112,7 +113,7 @@ describe("game media sources", () => {
           statements: [{
             text: "Optional quests can influence the ending on PC (reviewed PC version)",
             sourceUrls: [source.originalUrl],
-          }],
+          }, previewFinding],
         }),
       );
 
@@ -128,6 +129,7 @@ describe("game media sources", () => {
         text: "Optional quests can influence the ending on PC (reviewed PC version)",
         sourceUrls: [source.originalUrl],
       });
+      expect(body.data.mediaOverview.statements[1]).toEqual(previewFinding);
 
       const overviewHtml = renderToString(React.createElement(MediaOverviewSection, {
         overview: {
@@ -160,6 +162,11 @@ describe("game media sources", () => {
       );
       const ssrHtml = await ssrResponse.text();
       expect(ssrHtml).toContain("Optional quests can influence the ending");
+      const { document } = parseHTML(ssrHtml);
+      const savedFinding = [...document.querySelectorAll("#media-overview p > span")]
+        .find((span) => span.textContent?.includes("You can plan a route"));
+      expect(savedFinding?.textContent?.trim()).toBe("You can plan a route through the city.1");
+      expect(savedFinding?.querySelector("a")?.getAttribute("href")).toBe("#media-source-1");
       expect(ssrHtml).toContain('id=\"media-source-1\"');
     } finally {
       native.close(true);
@@ -336,23 +343,32 @@ describe("game media sources", () => {
         appid: source.appid,
         composedLead: true,
         statements: [
-          { text: "You reach the flooded town by ferry", sourceUrls: [source.originalUrl] },
-          { text: "and choose which mission to take next.", sourceUrls: [source.originalUrl, second.originalUrl] },
+          { text: "You reach the flooded town by ferry (hands-off preview),", sourceUrls: [source.originalUrl] },
+          { text: "then choose which mission to take next (test district only, hands-off demo).", sourceUrls: [source.originalUrl, second.originalUrl] },
         ],
-        categories: [],
+        categories: [{
+          name: "Gameplay & systems",
+          findings: [{ text: "You choose your equipment before departure (hands-off preview)", sourceUrls: [second.originalUrl] }],
+        }],
         prosCons: null,
         tags: [],
       },
       sources: [source, second],
     }));
     const { document } = parseHTML(html);
-    const spans = document.querySelectorAll("#media-overview p > span");
+    const overview = document.querySelector("#media-overview")!;
+    const [lead, gameplay] = overview.querySelectorAll("p");
+    const spans = lead!.querySelectorAll(":scope > span");
     expect(spans).toHaveLength(2);
-    expect(spans[0]?.firstChild?.textContent).toBe("You reach the flooded town by ferry");
+    expect(spans[0]?.firstChild?.textContent).toBe("You reach the flooded town by ferry,");
     expect(spans[0]?.lastChild?.nodeName).toBe("A");
-    expect(spans[1]?.textContent).toContain("and choose which mission to take next.");
+    expect(spans[1]?.textContent).toContain("then choose which mission to take next (test district only).");
+    expect(spans[1]?.lastChild?.nodeName).toBe("A");
     expect([...spans].map((span) => [...span.querySelectorAll("a")].map((link) => link.getAttribute("href"))))
       .toEqual([["#media-source-1"], ["#media-source-1", "#media-source-2"]]);
+    expect(gameplay?.querySelector("span")?.firstChild?.textContent).toBe("You choose your equipment before departure");
+    expect(gameplay?.querySelector("a")?.getAttribute("href")).toBe("#media-source-2");
+    expect(gameplay?.querySelector("span")?.lastChild?.textContent).toBe(".");
   });
 
   test("groups written and video sources by publisher and cites each exact item", async () => {
