@@ -1,0 +1,88 @@
+name: Review collection alert
+
+# Opens one issue per Steam review source that stops, or when the status cannot
+# be read, and closes each on recovery. GitHub disables scheduled workflows after 60
+# days without repository activity and emails a warning first.
+on:
+  schedule:
+    - cron: "20 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+concurrency:
+  group: review-collection-alert
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Check collection and update issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          STATUS_URL: https://vaporstats.com/api/status/review-collection
+        run: |
+          set -euo pipefail
+          UNREADABLE_TITLE='Review collection status cannot be read'
+          SUMMARY_TITLE='Steam review totals are no longer collected'
+          HISTOGRAM_TITLE='Steam review histograms are no longer collected'
+          WHERE="The server's \`data/reception-failures.md\` lists the failing step per game. This issue closes when collection resumes."
+
+          open_issue() {
+            gh issue list --state open --label bug --limit 200 --json number,title |
+              jq -r --arg title "$1" 'map(select(.title == $title)) | first | .number // empty'
+          }
+          # The lookup is assigned first so that its failure stops the run
+          # instead of reading as "no open issue".
+          raise() {
+            local number
+            number=$(open_issue "$1")
+            if [[ -z "$number" ]]; then
+              gh issue create --title "$1" --label bug --body "$2"
+            fi
+          }
+          resolve() {
+            local number
+            number=$(open_issue "$1")
+            if [[ -n "$number" ]]; then
+              gh issue close "$number" --comment "$2"
+            fi
+          }
+
+          # Waits out a deployment or a brief outage: about 15 minutes of
+          # attempts, whatever the server or the proxy answers meanwhile.
+          readable=no
+          for attempt in {1..30}; do
+            code=$(curl --silent --show-error --max-time 30 --output status.json --write-out '%{http_code}' "$STATUS_URL") || true
+            if [[ "$code" == 200 ]] &&
+              jq -e '[.summary.stale, .histogram.stale] | all(type == "boolean")' status.json >/dev/null 2>&1; then
+              readable=yes
+              break
+            fi
+            echo "Attempt $attempt: no status (HTTP ${code:-none})"
+            sleep 30
+          done
+
+          if [[ "$readable" == no ]]; then
+            raise "$UNREADABLE_TITLE" "$STATUS_URL did not return a collection status for about 15 minutes (last answer: HTTP ${code:-none}). Collection itself may still be running. This issue closes when the status can be read again."
+            exit 0
+          fi
+          resolve "$UNREADABLE_TITLE" 'The status can be read again.'
+
+          hours=$(jq -r .window_hours status.json)
+          if [[ "$(jq -r .summary.stale status.json)" == true ]]; then
+            last=$(jq -r '.summary.last_collected_at // "never"' status.json)
+            raise "$SUMMARY_TITLE" "No Steam review total has been stored for more than $hours hours (last: $last), so scores are resting on old evidence. $WHERE"
+          else
+            resolve "$SUMMARY_TITLE" 'Review totals are being collected again.'
+          fi
+          if [[ "$(jq -r .histogram.stale status.json)" == true ]]; then
+            due=$(jq -r .histogram.games_due status.json)
+            raise "$HISTOGRAM_TITLE" "$due games needed a Steam review histogram in the last $hours hours and none was stored, so their scores cannot be updated. $WHERE"
+          elif [[ "$(jq -r .histogram.games_collected status.json)" != 0 ]]; then
+            resolve "$HISTOGRAM_TITLE" 'Review histograms are being collected again.'
+          fi

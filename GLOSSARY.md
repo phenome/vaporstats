@@ -5,7 +5,7 @@ VaporStats presents collected game-market and player-activity data through its w
 ## Language
 
 **Internal website API**:
-An HTTP endpoint used by VaporStats pages to load site data. It is not a supported interface for third-party integrations or bulk extraction.
+An HTTP endpoint used by VaporStats pages to load site data or by its own monitoring to read operational status. It is not a supported interface for third-party integrations or bulk extraction.
 _Avoid_: Public API, developer API
 
 ## Glossary
