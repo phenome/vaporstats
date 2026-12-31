@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { Database } from "bun:sqlite";
@@ -30,6 +30,18 @@ function createLegacyDatabase(appliedCount: number): Database {
     database.exec(readFileSync(join(migrationDirectory, migrationName), "utf8"));
     database.query("INSERT INTO schema_migrations (name) VALUES (?)").run(migrationName);
   }
+  return database;
+}
+
+/** Restores a managed snapshot the way an operator would and opens the result. */
+function openCompressedSnapshot(archive: string | number): Database {
+  const directory = mkdtempSync(join(tmpdir(), "vaporstats-restore-"));
+  const restored = join(directory, "restored.sqlite");
+  writeFileSync(restored, Bun.zstdDecompressSync(readFileSync(archive)));
+  const database = new Database(restored, { readonly: true });
+  database.query("SELECT 1 FROM sqlite_schema").get();
+  // The open connection keeps reading the unlinked file.
+  rmSync(directory, { recursive: true });
   return database;
 }
 
@@ -838,10 +850,10 @@ describe("Bun SQLite persistence", () => {
       writeFileSync(join(directory, `vaporstats-2025-01-${String(day).padStart(2, "0")}.sqlite`), "old snapshot");
     }
     const writtenPath = await createDailySnapshot(db, "2025-01-31");
-    expect(writtenPath).toBe(join(directory, "vaporstats-2025-01-31.sqlite"));
+    expect(writtenPath).toBe(join(directory, "vaporstats-2025-01-31.sqlite.zst"));
     expect(existsSync(writtenPath + "-wal")).toBe(false);
     expect(existsSync(writtenPath + "-shm")).toBe(false);
-    const snapshot = new Database(writtenPath, { readonly: true });
+    const snapshot = openCompressedSnapshot(writtenPath);
     try {
       expect(snapshot.prepare("SELECT name FROM apps WHERE appid = ?").get(21)).toEqual({ name: "Committed WAL" });
       expect(snapshot.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
@@ -850,7 +862,28 @@ describe("Bun SQLite persistence", () => {
     }
     expect(existsSync(join(directory, "vaporstats-2025-01-02.sqlite"))).toBe(false);
     expect(existsSync(process.env.DATABASE_PATH!)).toBe(true);
-    expect(readdirSync(directory).every((name) => /^vaporstats-\d{4}-\d{2}-\d{2}\.sqlite$/.test(name))).toBe(true);
+    expect(readdirSync(directory).every((name) => /^vaporstats-\d{4}-\d{2}-\d{2}\.sqlite(\.zst)?$/.test(name))).toBe(true);
+  });
+
+  test("a snapshot that does not restore to the original is not published", async () => {
+    const db = await getDb();
+    const output = await createDailySnapshot(db, "2025-01-31");
+    const previous = readFileSync(output);
+    const inventory = readdirSync(dirname(output)).sort();
+    const spawn = Bun.spawn;
+    const hook = spyOn(Bun, "spawn").mockImplementationOnce(((command: string[], options: object) => {
+      const script = command[2]!;
+      const damaged = script.replace("restored.update(chunk)", "restored.update(chunk.subarray(1))");
+      expect(damaged).not.toBe(script);
+      return spawn([command[0]!, command[1]!, damaged, ...command.slice(3)], options);
+    }) as unknown as typeof spawn);
+    try {
+      await expect(createDailySnapshot(db, "2025-01-31")).rejects.toThrow("does not restore");
+    } finally {
+      hook.mockRestore();
+    }
+    expect(readFileSync(output)).toEqual(previous);
+    expect(readdirSync(dirname(output)).sort()).toEqual(inventory);
   });
 
   test("a closed source preserves the previous good snapshot and does not prune", async () => {
@@ -964,7 +997,7 @@ describe("Bun SQLite persistence", () => {
     });
   }
 
-  for (const change of ["parent", "staging directory", "staging file", "sidecar", "sidecar before backup", "staging directory before backup", "staging file before backup"] as const) {
+  for (const change of ["parent", "staging directory", "staging file", "compressed staging file", "sidecar", "sidecar before backup", "staging directory before backup", "staging file before backup"] as const) {
     test(`preserves a substituted ${change} and cleans only the owned staging file`, async () => {
       const db = await getDb();
       const directory = process.env.DATABASE_SNAPSHOT_DIR!;
@@ -986,6 +1019,9 @@ describe("Bun SQLite persistence", () => {
           renameSync(staging, movedStaging);
           mkdirSync(staging);
           sentinel = join(staging, "unrelated");
+        } else if (change === "compressed staging file") {
+          renameSync(stagedFile + ".zst", join(staging, "moved.sqlite.zst"));
+          sentinel = stagedFile + ".zst";
         } else if (change.startsWith("staging file")) {
           renameSync(stagedFile, join(staging, "moved.sqlite"));
           sentinel = stagedFile;
@@ -1059,19 +1095,21 @@ describe("Bun SQLite persistence", () => {
     await db.exec("CREATE TABLE rowids (content TEXT)");
     await db.exec("INSERT INTO rowids (rowid, content) VALUES (500, 'before')");
     const output = await createDailySnapshot(db, "2025-01-31");
-    const previous = new Database(output, { readonly: true });
+    // Read through this descriptor only after the replacement: an in-place rewrite would change it.
+    const published = openSync(output, "r");
     try {
       await db.exec("UPDATE rowids SET content = 'after'");
       await createDailySnapshot(db, "2025-01-31");
-      const current = new Database(output, { readonly: true });
-      try {
-        expect(previous.query("SELECT rowid, content FROM rowids").all()).toEqual([{ rowid: 500, content: "before" }]);
-        expect(current.query("SELECT rowid, content FROM rowids").all()).toEqual([{ rowid: 500, content: "after" }]);
-      } finally {
-        current.close(true);
+      for (const [archive, content] of [[published, "before"], [output, "after"]] as const) {
+        const snapshot = openCompressedSnapshot(archive);
+        try {
+          expect(snapshot.query("SELECT rowid, content FROM rowids").all()).toEqual([{ rowid: 500, content }]);
+        } finally {
+          snapshot.close(true);
+        }
       }
     } finally {
-      previous.close(true);
+      closeSync(published);
     }
   });
 
@@ -1083,7 +1121,7 @@ describe("Bun SQLite persistence", () => {
       createDailySnapshot(db, "2025-01-31"),
     ]);
     for (const path of new Set(paths)) {
-      const snapshot = new Database(path, { readonly: true });
+      const snapshot = openCompressedSnapshot(path);
       try {
         expect(snapshot.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
       } finally {
@@ -1091,8 +1129,8 @@ describe("Bun SQLite persistence", () => {
       }
     }
     expect(readdirSync(process.env.DATABASE_SNAPSHOT_DIR!).sort()).toEqual([
-      "vaporstats-2025-01-30.sqlite",
-      "vaporstats-2025-01-31.sqlite",
+      "vaporstats-2025-01-30.sqlite.zst",
+      "vaporstats-2025-01-31.sqlite.zst",
     ]);
   });
 
