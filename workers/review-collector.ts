@@ -83,6 +83,8 @@ export interface ReceptionCandidate {
   scored: boolean;
   /** Refresh intervals waited, so active games go first without starving others. */
   urgency: number;
+  /** Failed in the last day, so it waits behind every other game instead of returning to the front on every pass. */
+  failedRecently: boolean;
   failureCount: number;
 }
 
@@ -197,12 +199,9 @@ function classifyCandidate(row: CandidateRow, anchorTime: Date): ReceptionCandid
   else if (signaled) reason = active && scored ? "active_signal" : "catalog_signal";
   else reason = active ? "stale_active" : "stale_inactive";
 
-  // One attempt a day: a game that always fails would otherwise return to the front on every pass.
-  const lastFailure = timestamp(row.last_failed_at);
-  const failedRecently = lastFailure !== null && lastFailure > anchor - DAY_MS;
   let priority: number;
-  if (scored) priority = reason === "active_signal" && !failedRecently ? 0 : 1;
-  else if (row.release_status !== "released" || failedRecently) priority = 4;
+  if (scored) priority = reason === "active_signal" ? 0 : 1;
+  else if (row.release_status !== "released") priority = 4;
   else priority = active ? 2 : 3;
 
   const dueAt = unassessed
@@ -211,8 +210,9 @@ function classifyCandidate(row: CandidateRow, anchorTime: Date): ReceptionCandid
       ? signalAt ?? row.latest_summary_at!
       : row.next_due_at ?? row.latest_summary_at!;
   // Signals repeat, so they never set the wait: it would restart each time. A failure does restart it.
-  // No due date means no collection has finished, even if a rate limit let its summary through.
-  const dueSince = (nextDue === null ? timestamp(row.created_at) : due ? nextDue : latestSummary) ?? anchor;
+  // The checkpoint, unlike the summary, shows that a collection finished: a rate limit can end it in between.
+  const dueSince = (nextDue === null ? timestamp(row.created_at) : due ? nextDue : row.checkpoint_cursor ?? latestSummary) ?? anchor;
+  const lastFailure = timestamp(row.last_failed_at);
   const waitingSince = Math.max(dueSince, lastFailure ?? dueSince);
   return {
     appid: row.appid,
@@ -222,6 +222,7 @@ function classifyCandidate(row: CandidateRow, anchorTime: Date): ReceptionCandid
     dueAt,
     active,
     scored,
+    failedRecently: lastFailure !== null && lastFailure > anchor - DAY_MS,
     urgency: (anchor - waitingSince) / (refreshDays(active) * DAY_MS),
     failureCount: row.failure_count ?? 0,
   };
@@ -283,10 +284,14 @@ export async function listReceptionCandidates(
      WHERE a.is_eligible = 1
        AND (a.is_playable = 1 OR a.type IN ('dlc', 'expansion'))`,
   ).bind(REVIEW_CHECKPOINT_PREFIX).all<CandidateRow>();
-  return shareQueue((result.results ?? [])
+  const candidates = (result.results ?? [])
     .map((row) => classifyCandidate(row, anchorTime))
     .filter((candidate): candidate is ReceptionCandidate => candidate !== null)
-    .sort(compareCandidates));
+    .sort(compareCandidates);
+  return [
+    ...shareQueue(candidates.filter((candidate) => !candidate.failedRecently)),
+    ...shareQueue(candidates.filter((candidate) => candidate.failedRecently)),
+  ];
 }
 
 async function writeCheckpoint(

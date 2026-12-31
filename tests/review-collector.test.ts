@@ -295,11 +295,12 @@ describe("review collection", () => {
   test("games that always fail take one place a day, not one in every pass", async () => {
     for (let appid = 1; appid <= 4; appid++) addGame(db, appid, "2026-08-01");
     for (let appid = 5; appid <= 7; appid++) addGame(db, appid);
+    addScoredGame(8, "2026-08-01T00:00:00.000Z");
     const failures = db.native.query("INSERT INTO reception_collection_failures (appid, first_failed_at, last_failed_at, failure_category) VALUES (?1, ?2, ?2, 'steam_summary')");
-    for (let appid = 1; appid <= 4; appid++) failures.run(appid, "2026-09-07T11:45:00.000Z");
+    for (const appid of [1, 2, 3, 4, 8]) failures.run(appid, "2026-09-07T11:45:00.000Z");
     const order = async (now: Date) => (await listReceptionCandidates(db, now)).map((candidate) => candidate.appid);
-    expect(await order(ANCHOR)).toEqual([5, 6, 7, 1, 2, 3, 4]);
-    expect(await order(new Date("2026-09-08T11:45:00.000Z"))).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(await order(ANCHOR)).toEqual([5, 6, 7, 8, 1, 2, 3, 4]);
+    expect(await order(new Date("2026-09-08T11:45:00.000Z"))).toEqual([8, 1, 2, 3, 4, 5, 6, 7]);
   });
 
   test("a rate limit after the summary keeps a new game's place", async () => {
@@ -307,6 +308,15 @@ describe("review collection", () => {
     const result = await runReviewCollection(db, { anchorTime: ANCHOR, customFetch: responder("histogram429", []), artifactDirectory: null });
     expect(result).toMatchObject({ rateLimited: true, attemptedGames: 1, persistedGames: 1 });
     expect((await listReceptionCandidates(db, ANCHOR)).map((candidate) => candidate.appid)).toEqual([1, 2, 3]);
+  });
+
+  test("a rate limit after the summary keeps a signalled game's place", async () => {
+    for (const appid of [1, 2]) {
+      addScoredGame(appid, "9999-12-31T23:59:59.999Z", "2026-08-01");
+      db.native.query("INSERT INTO app_release_events (appid, event_type, event_date, updated_at) VALUES (?, 'full_release', '2026-08-01', '2026-09-06T00:00:00.000Z')").run(appid);
+    }
+    await runReviewCollection(db, { anchorTime: ANCHOR, customFetch: responder("histogram429", []), artifactDirectory: null });
+    expect((await listReceptionCandidates(db, ANCHOR)).map((candidate) => candidate.appid)).toEqual([1, 2]);
   });
 
   test("puts a new activity signal first until its collection fails", async () => {
