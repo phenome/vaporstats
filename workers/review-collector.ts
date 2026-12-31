@@ -21,8 +21,9 @@ import {
 } from "./steam-events";
 
 export const DEFAULT_REVIEW_MAX_GAMES = 11;
-/** Places per pass kept for games with a score; the rest assess games without one. */
-const SCORED_GAMES_PER_PASS = 7;
+/** Places in the queue for games with a score, against those for games without one. */
+const SCORED_SHARE = 7;
+const UNSCORED_SHARE = 4;
 export const DEFAULT_REVIEW_MAX_REQUESTS = 22;
 export const DEFAULT_NEWS_HUB_MAX_REQUESTS = 11;
 export const REVIEW_CHECKPOINT_PREFIX = "reception:next:";
@@ -80,7 +81,7 @@ export interface ReceptionCandidate {
   dueAt: string;
   active: boolean;
   scored: boolean;
-  /** Refresh intervals waited since the game came due or last failed, so active games go first without starving others. */
+  /** Refresh intervals waited, so active games go first without starving others. */
   urgency: number;
   failureCount: number;
 }
@@ -199,7 +200,7 @@ function classifyCandidate(row: CandidateRow, anchorTime: Date): ReceptionCandid
   // A failed game keeps its signal, so it would otherwise return to the front on every pass.
   let priority: number;
   if (scored) priority = reason === "active_signal" && !row.failure_count ? 0 : 1;
-  else if (row.release_status === "upcoming") priority = 4;
+  else if (row.release_status !== "released") priority = 4;
   else priority = active ? 2 : 3;
 
   const dueAt = unassessed
@@ -207,7 +208,9 @@ function classifyCandidate(row: CandidateRow, anchorTime: Date): ReceptionCandid
     : signaled
       ? signalAt ?? row.latest_summary_at!
       : row.next_due_at ?? row.latest_summary_at!;
-  const waitingSince = timestamp(latestTimestamp(dueAt, row.last_failed_at)) ?? anchor;
+  // Signals repeat, so they never set the wait: it would restart each time. A failure does restart it.
+  const dueSince = (unassessed ? timestamp(row.created_at) : due && nextDue !== null ? nextDue : latestSummary) ?? anchor;
+  const waitingSince = Math.max(dueSince, timestamp(row.last_failed_at) ?? dueSince);
   return {
     appid: row.appid,
     name: row.name,
@@ -232,15 +235,22 @@ function compareCandidates(left: ReceptionCandidate, right: ReceptionCandidate):
 }
 
 /**
- * Scored games fall due faster than one pass can refresh them, so each group
- * gets its own places and takes over those the other group leaves empty.
+ * Scored games fall due faster than collection can refresh them, so the queue
+ * alternates between games with and without a score in a fixed proportion. A
+ * rate limit that ends every pass early then cannot reach only one group.
  */
-function selectForPass(candidates: readonly ReceptionCandidate[], maxGames: number): ReceptionCandidate[] {
+function shareQueue(candidates: readonly ReceptionCandidate[]): ReceptionCandidate[] {
   const scored = candidates.filter((candidate) => candidate.scored);
   const unscored = candidates.filter((candidate) => !candidate.scored);
-  const scoredPlaces = Math.max(Math.min(SCORED_GAMES_PER_PASS, maxGames), maxGames - unscored.length);
-  const selected = scored.slice(0, scoredPlaces);
-  return [...selected, ...unscored.slice(0, maxGames - selected.length)];
+  const queue: ReceptionCandidate[] = [];
+  let scoredIndex = 0;
+  let unscoredIndex = 0;
+  while (queue.length < candidates.length) {
+    const scoredTurn = (scoredIndex + 1) * UNSCORED_SHARE <= (unscoredIndex + 1) * SCORED_SHARE;
+    const takeScored = scoredIndex < scored.length && (scoredTurn || unscoredIndex >= unscored.length);
+    queue.push(takeScored ? scored[scoredIndex++]! : unscored[unscoredIndex++]!);
+  }
+  return queue;
 }
 
 /** Derives the current reception queue from catalog facts, signals, freshness, and failure streaks. */
@@ -270,10 +280,10 @@ export async function listReceptionCandidates(
      WHERE a.is_eligible = 1
        AND (a.is_playable = 1 OR a.type IN ('dlc', 'expansion'))`,
   ).bind(REVIEW_CHECKPOINT_PREFIX).all<CandidateRow>();
-  return (result.results ?? [])
+  return shareQueue((result.results ?? [])
     .map((row) => classifyCandidate(row, anchorTime))
     .filter((candidate): candidate is ReceptionCandidate => candidate !== null)
-    .sort(compareCandidates);
+    .sort(compareCandidates));
 }
 
 async function writeCheckpoint(
@@ -510,7 +520,7 @@ export async function runReviewCollection(
   const maxReviewRequests = Math.max(0, Math.min(DEFAULT_REVIEW_MAX_REQUESTS, options.maxReviewRequests ?? DEFAULT_REVIEW_MAX_REQUESTS));
   const maxNewsHubRequests = Math.max(0, Math.min(DEFAULT_NEWS_HUB_MAX_REQUESTS, options.maxNewsHubRequests ?? DEFAULT_NEWS_HUB_MAX_REQUESTS));
   const allCandidates = await listReceptionCandidates(db, anchorTime);
-  const candidates = selectForPass(allCandidates, maxGames);
+  const candidates = allCandidates.slice(0, maxGames);
   const reviewBudget = { used: 0, max: maxReviewRequests };
   const newsBudget = { used: 0, max: maxNewsHubRequests };
   let attemptedGames = 0;

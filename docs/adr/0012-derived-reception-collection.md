@@ -6,9 +6,9 @@ SQLite remains authoritative for reception evidence, checkpoints, and the four-f
 
 ## Sharing a pass
 
-Scored games come due faster than collection can refresh them: about 2,400 active games every day and 2,500 inactive ones every week, against about 1,050 games a day. A strict order therefore starves whichever group comes second. Each pass keeps 7 of its 11 places for games with a score and 4 for games without one, and either group takes the places the other leaves empty.
+Scored games come due faster than collection can refresh them: about 2,400 active games every day and 2,500 inactive ones every week, against about 1,050 games a day. A strict order therefore starves whichever group comes second. The queue therefore alternates between games with and without a score, 7 to 4, and either group takes the places the other leaves empty. Alternating within a pass, rather than running one group first, keeps a rate limit that ends every pass early from reaching only one group.
 
-Among scored games, a new activity signal goes first; the rest are ordered by how many refresh intervals they have waited, so active games are refreshed about seven times as often as inactive ones and both keep moving. Among games without a score, active released games go first, then other released games, then unreleased games, which have no reviews to score yet.
+Among scored games, a new activity signal goes first; the rest are ordered by how many refresh intervals they have waited, so active games are refreshed about seven times as often as inactive ones and both keep moving. Among games without a score, active released games go first, then other released games, then unreleased games, which rarely have reviews to score.
 
 ## Detecting a stopped collection
 
