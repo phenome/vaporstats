@@ -1,8 +1,14 @@
 # Derive reception collection independently from player tracking
 
-VaporStats derives each scheduled reception candidate set from catalog eligibility, persisted activity signals, freshness, and prior evidence rather than treating player tracking rows or durable jobs as the queue. Every admitted eligible entity receives a cheap Steam review-summary assessment; compatible populations with at least 50 lifetime reviews may produce Current Player Scores, while smaller populations remain successful but insufficient evidence until a later catalog activity signal. Multiple signals collapse into one candidate, ordinary failures remain naturally eligible behind clean peers, and a successful collection clears the entity’s minimal failure streak.
+VaporStats derives each scheduled reception candidate set from catalog eligibility, persisted activity signals, freshness, and prior evidence rather than treating player tracking rows or durable jobs as the queue. Every admitted eligible entity receives a cheap Steam review-summary assessment; compatible populations with at least 50 lifetime reviews may produce Current Player Scores, while smaller populations remain successful but insufficient evidence until a later catalog activity signal. Multiple signals collapse into one candidate, ordinary failures remain naturally eligible and wait their turn again from the time they failed, and a successful collection clears the entity’s minimal failure streak.
 
 SQLite remains authoritative for reception evidence, checkpoints, and the four-field failure streak required for fair ordering. Server-only Markdown snapshots expose the current queue and active failures, while a bounded JSONL tail records the latest 50 cron summaries. This rejects a generic job framework, traffic-driven scheduling, and title-specific retry policy: the existing cron performs bounded work, rate limits stop the pass, and later crons reconsider eligible failures.
+
+## Sharing a pass
+
+Scored games come due faster than collection can refresh them: about 2,400 active games every day and 2,500 inactive ones every week, against about 1,050 games a day. A strict order therefore starves whichever group comes second. Each pass keeps 7 of its 11 places for games with a score and 4 for games without one, and either group takes the places the other leaves empty.
+
+Among scored games, a new activity signal goes first; the rest are ordered by how many refresh intervals they have waited, so active games are refreshed about seven times as often as inactive ones and both keep moving. Among games without a score, active released games go first, then other released games, then unreleased games, which have no reviews to score yet.
 
 ## Detecting a stopped collection
 
