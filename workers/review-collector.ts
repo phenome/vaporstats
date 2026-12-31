@@ -21,12 +21,17 @@ import {
 } from "./steam-events";
 
 export const DEFAULT_REVIEW_MAX_GAMES = 11;
+/** Places in the queue for games with a score, against those for games without one. */
+const SCORED_SHARE = 7;
+const UNSCORED_SHARE = 4;
 export const DEFAULT_REVIEW_MAX_REQUESTS = 22;
 export const DEFAULT_NEWS_HUB_MAX_REQUESTS = 11;
 export const REVIEW_CHECKPOINT_PREFIX = "reception:next:";
 const OPERATOR_ARTIFACT_ROW_LIMIT = 500;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const ACTIVE_REFRESH_DAYS = 1;
+const INACTIVE_REFRESH_DAYS = 7;
 const DORMANT_DUE_AT = "9999-12-31T23:59:59.999Z";
 
 type FailureCategory =
@@ -75,8 +80,12 @@ export interface ReceptionCandidate {
   priority: number;
   dueAt: string;
   active: boolean;
+  scored: boolean;
+  /** Refresh intervals waited, so active games go first without starving others. */
+  urgency: number;
+  /** Failed in the last day, so it waits behind every other game instead of returning to the front on every pass. */
+  failedRecently: boolean;
   failureCount: number;
-  lastFailedAt: string | null;
 }
 
 export interface ReviewCollectionOptions {
@@ -184,21 +193,27 @@ function classifyCandidate(row: CandidateRow, anchorTime: Date): ReceptionCandid
   const due = nextDue === null || nextDue <= anchor;
   if (!unassessed && !signaled && !due) return null;
 
+  const scored = row.latest_score_history_id !== null;
   let reason: ReceptionCandidateReason;
+  if (unassessed) reason = active ? "unassessed_active" : "unassessed";
+  else if (signaled) reason = active && scored ? "active_signal" : "catalog_signal";
+  else reason = active ? "stale_active" : "stale_inactive";
+
   let priority: number;
-  if (unassessed && active) [reason, priority] = ["unassessed_active", 0];
-  else if (signaled && active && row.latest_score_history_id !== null) [reason, priority] = ["active_signal", 1];
-  else if (unassessed) [reason, priority] = ["unassessed", 2];
-  else if (signaled && row.latest_score_history_id === null) [reason, priority] = ["catalog_signal", 2];
-  else if (active) [reason, priority] = ["stale_active", 3];
-  else if (signaled) [reason, priority] = ["catalog_signal", 4];
-  else [reason, priority] = ["stale_inactive", 5];
+  if (scored) priority = reason === "active_signal" ? 0 : 1;
+  else if (row.release_status !== "released") priority = 4;
+  else priority = active ? 2 : 3;
 
   const dueAt = unassessed
     ? latestTimestamp(row.created_at, signalAt) ?? iso(anchorTime)
     : signaled
       ? signalAt ?? row.latest_summary_at!
       : row.next_due_at ?? row.latest_summary_at!;
+  // Signals repeat, so they never set the wait: it would restart each time. A failure does restart it.
+  // The checkpoint, unlike the summary, shows that a collection finished: a rate limit can end it in between.
+  const dueSince = (nextDue === null ? timestamp(row.created_at) : due ? nextDue : row.checkpoint_cursor ?? latestSummary) ?? anchor;
+  const lastFailure = timestamp(row.last_failed_at);
+  const waitingSince = Math.max(dueSince, lastFailure ?? dueSince);
   return {
     appid: row.appid,
     name: row.name,
@@ -206,18 +221,40 @@ function classifyCandidate(row: CandidateRow, anchorTime: Date): ReceptionCandid
     priority,
     dueAt,
     active,
+    scored,
+    failedRecently: lastFailure !== null && lastFailure > anchor - DAY_MS,
+    urgency: (anchor - waitingSince) / (refreshDays(active) * DAY_MS),
     failureCount: row.failure_count ?? 0,
-    lastFailedAt: row.last_failed_at,
   };
+}
+
+function refreshDays(active: boolean): number {
+  return active ? ACTIVE_REFRESH_DAYS : INACTIVE_REFRESH_DAYS;
 }
 
 function compareCandidates(left: ReceptionCandidate, right: ReceptionCandidate): number {
   return left.priority - right.priority ||
-    Number(left.failureCount > 0) - Number(right.failureCount > 0) ||
-    left.failureCount - right.failureCount ||
-    (left.lastFailedAt ?? "").localeCompare(right.lastFailedAt ?? "") ||
-    left.dueAt.localeCompare(right.dueAt) ||
+    right.urgency - left.urgency ||
     left.appid - right.appid;
+}
+
+/**
+ * Scored games fall due faster than collection can refresh them, so the queue
+ * alternates between games with and without a score in a fixed proportion. A
+ * rate limit that ends every pass early then cannot reach only one group.
+ */
+function shareQueue(candidates: readonly ReceptionCandidate[]): ReceptionCandidate[] {
+  const scored = candidates.filter((candidate) => candidate.scored);
+  const unscored = candidates.filter((candidate) => !candidate.scored);
+  const queue: ReceptionCandidate[] = [];
+  let scoredIndex = 0;
+  let unscoredIndex = 0;
+  while (queue.length < candidates.length) {
+    const scoredTurn = (scoredIndex + 1) * UNSCORED_SHARE <= (unscoredIndex + 1) * SCORED_SHARE;
+    const takeScored = scoredIndex < scored.length && (scoredTurn || unscoredIndex >= unscored.length);
+    queue.push(takeScored ? scored[scoredIndex++]! : unscored[unscoredIndex++]!);
+  }
+  return queue;
 }
 
 /** Derives the current reception queue from catalog facts, signals, freshness, and failure streaks. */
@@ -247,10 +284,14 @@ export async function listReceptionCandidates(
      WHERE a.is_eligible = 1
        AND (a.is_playable = 1 OR a.type IN ('dlc', 'expansion'))`,
   ).bind(REVIEW_CHECKPOINT_PREFIX).all<CandidateRow>();
-  return (result.results ?? [])
+  const candidates = (result.results ?? [])
     .map((row) => classifyCandidate(row, anchorTime))
     .filter((candidate): candidate is ReceptionCandidate => candidate !== null)
     .sort(compareCandidates);
+  return [
+    ...shareQueue(candidates.filter((candidate) => !candidate.failedRecently)),
+    ...shareQueue(candidates.filter((candidate) => candidate.failedRecently)),
+  ];
 }
 
 async function writeCheckpoint(
@@ -516,7 +557,7 @@ export async function runReviewCollection(
         await writeCheckpoint(
           db,
           game.appid,
-          outcome.insufficient ? DORMANT_DUE_AT : nextDue(anchorTime, game.appid, game.active ? 1 : 7),
+          outcome.insufficient ? DORMANT_DUE_AT : nextDue(anchorTime, game.appid, refreshDays(game.active)),
           new Date(outcome.observedThrough ?? anchorTime),
         );
       }

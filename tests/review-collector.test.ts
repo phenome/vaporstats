@@ -84,7 +84,7 @@ function summaryBody(totalReviews = 100) {
 }
 
 function responder(
-  mode: "success" | "summary429" | "summary500" | "histogram500",
+  mode: "success" | "summary429" | "summary500" | "histogram429" | "histogram500",
   calls: string[],
   totalReviews = 100,
 ): typeof fetch {
@@ -97,6 +97,7 @@ function responder(
       return Response.json(summaryBody(totalReviews));
     }
     if (url.includes("appreviewhistogram")) {
+      if (mode === "histogram429") return new Response("rate limited", { status: 429 });
       if (mode === "histogram500") return new Response("failed", { status: 500 });
       return Response.json({ success: 1, results: { rollup_type: "day", recent: [], weeks: [], start_date: null, end_date: null } });
     }
@@ -233,6 +234,98 @@ describe("review collection", () => {
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
+  });
+
+  function addScoredGame(appid: number, dueAt: string, releaseDate: string | null = null): void {
+    addGame(db, appid, releaseDate);
+    db.native.query("INSERT INTO player_score_state (appid, latest_score_history_id) VALUES (?, 1)").run(appid);
+    db.native.query("INSERT INTO review_summary_snapshots (appid, source_id, observed_at, lifetime_positive_count, lifetime_total_count) VALUES (?, 'summary', '2026-08-01T00:00:00.000Z', 90, 100)").run(appid);
+    db.native.query("INSERT INTO checkpoints (key, value, cursor) VALUES (?, ?, ?)")
+      .run(`${REVIEW_CHECKPOINT_PREFIX}${appid}`, dueAt, Date.parse("2026-08-01T00:00:00.000Z"));
+  }
+  async function collectedAppids(maxGames?: number): Promise<number[]> {
+    const calls: string[] = [];
+    await runReviewCollection(db, { anchorTime: ANCHOR, customFetch: responder("success", calls), artifactDirectory: null, maxGames });
+    return calls.filter((url) => url.includes("GetAppReviews"))
+      .map((url) => JSON.parse(new URL(url).searchParams.get("input_json")!).appid);
+  }
+
+  test("shares a pass between scored games and released games without a score, unreleased last", async () => {
+    for (let appid = 1; appid <= 20; appid++) addGame(db, appid);
+    db.native.exec("UPDATE apps SET release_status = CASE WHEN appid <= 9 THEN 'upcoming' ELSE 'unannounced' END WHERE appid <= 18");
+    for (let appid = 101; appid <= 110; appid++) addScoredGame(appid, "2026-09-01T00:00:00.000Z");
+    expect(await collectedAppids()).toEqual([101, 19, 102, 103, 20, 104, 105, 1, 106, 107, 2]);
+    // Three scored games are left, so their other places go to games without a score.
+    expect(await collectedAppids()).toEqual([108, 3, 109, 110, 4, 5, 6, 7, 8, 9, 10]);
+  });
+
+  test("refreshes active games more often without starving inactive or failed ones", async () => {
+    const recentRelease = "2026-08-01";
+    addScoredGame(1, "2026-08-31T12:00:00.000Z"); // inactive, 1 interval overdue
+    addScoredGame(2, "2026-09-05T12:00:00.000Z", recentRelease); // active, 2 intervals overdue
+    addScoredGame(3, "2026-09-07T00:00:00.000Z", recentRelease); // active, half an interval overdue
+    addScoredGame(4, "2026-08-01T00:00:00.000Z", recentRelease); // overdue longest, but failed 1.5 intervals ago
+    db.native.exec("INSERT INTO reception_collection_failures (appid, first_failed_at, last_failed_at, failure_category) VALUES (4, '2026-08-02T00:00:00.000Z', '2026-09-06T00:00:00.000Z', 'steam_events')");
+    expect(await collectedAppids()).toEqual([2, 4, 1, 3]);
+  });
+
+  test("a repeated signal does not restart the wait of an overdue game", async () => {
+    addScoredGame(1, "2026-08-10T00:00:00.000Z");
+    addScoredGame(2, "2026-09-01T00:00:00.000Z");
+    db.native.exec("INSERT INTO app_release_events (appid, event_type, event_date, updated_at) VALUES (1, 'early_access', '2020-01-01', '2026-09-07T11:00:00.000Z')");
+    expect(await listReceptionCandidates(db, ANCHOR)).toEqual([
+      expect.objectContaining({ appid: 1, reason: "catalog_signal" }),
+      expect.objectContaining({ appid: 2, reason: "stale_inactive" }),
+    ]);
+  });
+
+  test("a repeated signal does not restart the wait of a game without a score", async () => {
+    for (const appid of [1, 2, 3]) addGame(db, appid);
+    db.native.exec(`
+      UPDATE apps SET created_at = '2026-08-0' || (4 - appid) || ' 00:00:00';
+      INSERT INTO review_summary_snapshots (appid, source_id, observed_at, lifetime_positive_count, lifetime_total_count) VALUES (1, 'summary', '2026-07-01T00:00:00.000Z', 1, 1);
+      INSERT INTO checkpoints (key, value, cursor) VALUES ('${REVIEW_CHECKPOINT_PREFIX}1', '9999-12-31T23:59:59.999Z', 0);
+      INSERT INTO app_release_events (appid, event_type, event_date, updated_at) VALUES
+        (1, 'early_access', '2020-01-01', '2026-09-07T11:00:00.000Z'),
+        (3, 'early_access', '2020-01-01', '2026-09-07T11:00:00.000Z');
+    `);
+    expect((await listReceptionCandidates(db, ANCHOR)).map((candidate) => candidate.appid)).toEqual([1, 3, 2]);
+  });
+
+  test("games that always fail take one place a day, not one in every pass", async () => {
+    for (let appid = 1; appid <= 4; appid++) addGame(db, appid, "2026-08-01");
+    for (let appid = 5; appid <= 7; appid++) addGame(db, appid);
+    addScoredGame(8, "2026-08-01T00:00:00.000Z");
+    const failures = db.native.query("INSERT INTO reception_collection_failures (appid, first_failed_at, last_failed_at, failure_category) VALUES (?1, ?2, ?2, 'steam_summary')");
+    for (const appid of [1, 2, 3, 4, 8]) failures.run(appid, "2026-09-07T11:45:00.000Z");
+    const order = async (now: Date) => (await listReceptionCandidates(db, now)).map((candidate) => candidate.appid);
+    expect(await order(ANCHOR)).toEqual([5, 6, 7, 8, 1, 2, 3, 4]);
+    expect(await order(new Date("2026-09-08T11:45:00.000Z"))).toEqual([8, 1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  test("a rate limit after the summary keeps a new game's place", async () => {
+    for (const appid of [1, 2, 3]) addGame(db, appid, "2026-08-01");
+    const result = await runReviewCollection(db, { anchorTime: ANCHOR, customFetch: responder("histogram429", []), artifactDirectory: null });
+    expect(result).toMatchObject({ rateLimited: true, attemptedGames: 1, persistedGames: 1 });
+    expect((await listReceptionCandidates(db, ANCHOR)).map((candidate) => candidate.appid)).toEqual([1, 2, 3]);
+  });
+
+  test("a rate limit after the summary keeps a signalled game's place", async () => {
+    for (const appid of [1, 2]) {
+      addScoredGame(appid, "9999-12-31T23:59:59.999Z", "2026-08-01");
+      db.native.query("INSERT INTO app_release_events (appid, event_type, event_date, updated_at) VALUES (?, 'full_release', '2026-08-01', '2026-09-06T00:00:00.000Z')").run(appid);
+    }
+    await runReviewCollection(db, { anchorTime: ANCHOR, customFetch: responder("histogram429", []), artifactDirectory: null });
+    expect((await listReceptionCandidates(db, ANCHOR)).map((candidate) => candidate.appid)).toEqual([1, 2]);
+  });
+
+  test("puts a new activity signal first until its collection fails", async () => {
+    addScoredGame(1, "2026-08-01T00:00:00.000Z", "2026-08-01");
+    addScoredGame(2, "2026-09-09T00:00:00.000Z");
+    db.native.exec("INSERT INTO app_release_events (appid, event_type, event_date, updated_at) VALUES (2, 'full_release', '2026-09-01', '2026-09-06T00:00:00.000Z')");
+    expect((await listReceptionCandidates(db, ANCHOR)).map((candidate) => candidate.appid)).toEqual([2, 1]);
+    db.native.exec("INSERT INTO reception_collection_failures (appid, first_failed_at, last_failed_at, failure_category) VALUES (2, '2026-09-07T00:00:00.000Z', '2026-09-07T00:00:00.000Z', 'steam_events')");
+    expect((await listReceptionCandidates(db, ANCHOR)).map((candidate) => candidate.appid)).toEqual([1, 2]);
   });
 
   test("stops on a rate limit without recording a title failure", async () => {
