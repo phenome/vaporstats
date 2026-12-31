@@ -33,7 +33,7 @@ jobs:
           WHERE="The server's \`data/reception-failures.md\` lists the failing step per game. This issue closes when collection resumes."
 
           open_issue() {
-            gh issue list --state open --label bug --limit 200 --json number,title |
+            gh issue list --state open --limit 1000 --json number,title |
               jq -r --arg title "$1" 'map(select(.title == $title)) | first | .number // empty'
           }
           # The lookup is assigned first so that its failure stops the run
@@ -82,7 +82,7 @@ jobs:
           fi
           if [[ "$(jq -r .histogram.stale status.json)" == true ]]; then
             due=$(jq -r .histogram.games_due status.json)
-            raise "$HISTOGRAM_TITLE" "$due games needed a Steam review histogram in the last $hours hours and none was stored, so their scores cannot be updated. $WHERE"
+            raise "$HISTOGRAM_TITLE" "Games that needed a Steam review histogram in the last $hours hours: $due. None was stored, so their scores cannot be updated. If the failure list has no recent \`steam_histogram\` entry, Steam is rate limiting the requests. $WHERE"
           elif [[ "$(jq -r .histogram.games_collected status.json)" != 0 ]]; then
             resolve "$HISTOGRAM_TITLE" 'Review histograms are being collected again.'
           fi

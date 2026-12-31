@@ -46,7 +46,7 @@ describe("review collection status", () => {
       status: "collecting",
       window_hours: 24,
       summary: { last_collected_at: RECENT, stale: false },
-      histogram: { games_due: 5, games_collected: 1, stale: false },
+      histogram: { games_assessed: 5, games_due: 5, games_collected: 1, stale: false },
     } });
   });
 
@@ -64,11 +64,20 @@ describe("review collection status", () => {
 
   test("does not report histograms that too few games needed", async () => {
     for (const appid of [1, 2, 3, 4]) collectSummary(appid, RECENT);
-    for (const appid of [5, 6, 7]) collectSummary(appid, RECENT, 49);
-    collectSummary(8, EXPIRED);
+    for (let appid = 5; appid <= 500; appid++) collectSummary(appid, RECENT, 49);
+    collectSummary(501, EXPIRED);
     expect((await status()).body).toMatchObject({
       status: "collecting",
-      histogram: { games_due: 4, games_collected: 0, stale: false },
+      histogram: { games_assessed: 500, games_due: 4, games_collected: 0, stale: false },
+    });
+  });
+
+  test("reports one game that holds back the queue without a histogram", async () => {
+    collectSummary(1, RECENT);
+    for (let appid = 2; appid <= 499; appid++) collectSummary(appid, RECENT, 49);
+    expect((await status()).body).toMatchObject({
+      status: "stale",
+      histogram: { games_assessed: 499, games_due: 1, games_collected: 0, stale: true },
     });
   });
 
