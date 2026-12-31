@@ -28,6 +28,18 @@ function selectedFor(plan: SnapshotRetentionPlan, reason: SnapshotRetentionReaso
 }
 
 describe("snapshot retention", () => {
+  test("counts compressed and uncompressed snapshots in one schedule and keeps one file per day", () => {
+    const plain = snapshots(daysBetween("2026-10-10", "2026-10-20"));
+    const compressed = daysBetween("2026-10-20", "2026-10-23").map((day) => snapshot(day) + ".zst");
+    const plan = planSnapshotRetention([...plain, ...compressed], new Date("2026-10-23T12:00:00Z"));
+    expect(selectedFor(plan, "daily")).toEqual([
+      ...["2026-10-17", "2026-10-18", "2026-10-19"].map(snapshot),
+      ...compressed,
+    ]);
+    expect(plan.remove).toContain(snapshot("2026-10-20"));
+    expect(plan.ignored).toEqual([]);
+  });
+
   test("keeps the latest recovery point once with every applicable reason", () => {
     const latest = snapshot("2026-10-23");
     expect(planSnapshotRetention([latest], new Date("2026-10-23T00:00:00Z"))).toEqual({

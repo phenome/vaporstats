@@ -24,14 +24,15 @@ export function planSnapshotRetention(
   const months = new Set<string>();
   const years = new Set<string>();
 
-  // Descending order makes the first snapshot in each available period its newest.
+  // Descending order makes the first snapshot in each available period its newest,
+  // and puts a compressed snapshot before an uncompressed copy of the same day.
   for (const name of [...new Set(names)].sort().reverse()) {
-    const match = /^vaporstats-(\d{4}-\d{2}-\d{2})\.sqlite$/.exec(name);
+    const match = /^vaporstats-(\d{4}-\d{2}-\d{2})\.sqlite(?:\.zst)?$/.exec(name);
     const date = match ? new Date(`${match[1]}T00:00:00.000Z`) : null;
     if (
       !date ||
       !Number.isFinite(date.getTime()) ||
-      name !== `vaporstats-${date.toISOString().slice(0, 10)}.sqlite` ||
+      match![1] !== date.toISOString().slice(0, 10) ||
       date.getTime() > referenceTime
     ) {
       plan.ignored.push(name);

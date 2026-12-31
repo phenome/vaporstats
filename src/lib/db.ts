@@ -1,6 +1,7 @@
-import fs, { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmdirSync, statSync, unlinkSync, type Stats } from "node:fs";
+import fs, { closeSync, fstatSync, fsync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmdirSync, statSync, unlinkSync, type Stats } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { basename, dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { Database, type SQLQueryBindings, type Statement } from "bun:sqlite";
 import { applyMigrations } from "./migrations";
 import { optionalStat, sameIdentity, runSnapshotRetention, SnapshotDirectory } from "./snapshot-storage";
@@ -309,12 +310,18 @@ function checkSnapshotDestination(path: string, source: SqliteSource, resolved: 
   }
 }
 
-async function copySnapshot(
+interface StagedFile {
+  name: string;
+  identity: Stats;
+}
+
+/** Backs the source up to a staged file and, when asked, compresses it and proves the result restores. */
+async function stageSnapshot(
   source: SqliteSource,
   sourceDirectory: SnapshotDirectory,
   staging: SnapshotDirectory,
-  name: string,
-  identity: Stats,
+  target: StagedFile,
+  compressed?: StagedFile,
 ): Promise<void> {
   const descriptors: number[] = [];
   const childPath = (directory: SnapshotDirectory, filename: string) => {
@@ -323,16 +330,22 @@ async function copySnapshot(
   };
   const paths = [
     childPath(sourceDirectory, basename(source.path)),
-    childPath(staging, name),
+    childPath(staging, target.name),
+    compressed ? childPath(staging, compressed.name) : "",
   ];
+  const identityKey = (directory: SnapshotDirectory, identity: Stats) =>
+    [identity.dev, identity.ino, directory.identity.dev, directory.identity.ino];
   // Bun runs SQLite backup synchronously. Use a separate process so the server
   // can continue serving requests. The inline entry point also works in dist.
   const child = Bun.spawn([process.execPath, "-e", `
-    import { lstatSync, statSync } from "node:fs";
+    import { createHash } from "node:crypto";
+    import { closeSync, createReadStream, createWriteStream, fsyncSync, lstatSync, openSync, statSync } from "node:fs";
     import { dirname } from "node:path";
     import { backup, DatabaseSync } from "node:sqlite";
-    const [sourcePath, targetPath, identities, sidecars] = process.argv.slice(1);
-    const [sourceIdentity, targetIdentity] = JSON.parse(identities);
+    import { pipeline } from "node:stream/promises";
+    import { createZstdCompress, createZstdDecompress } from "node:zlib";
+    const [sourcePath, targetPath, compressedPath, identities, sidecars] = process.argv.slice(1);
+    const [sourceIdentity, targetIdentity, compressedIdentity] = JSON.parse(identities);
     function verify(path, [dev, ino, parentDev, parentIno]) {
       const parent = statSync(dirname(path));
       const file = lstatSync(path);
@@ -378,9 +391,44 @@ async function copySnapshot(
     } finally {
       target.close();
     }
+    if (compressedPath) {
+      function hashInto(hash) {
+        return async function* (chunks) {
+          for await (const chunk of chunks) {
+            hash.update(chunk);
+            yield chunk;
+          }
+        };
+      }
+      verifyTarget();
+      verify(compressedPath, compressedIdentity);
+      const original = createHash("sha256");
+      await pipeline(
+        createReadStream(targetPath),
+        hashInto(original),
+        createZstdCompress(),
+        createWriteStream(compressedPath, { flags: "r+" }),
+      );
+      verifyTarget();
+      verify(compressedPath, compressedIdentity);
+      // Only the compressed copy is published, so prove it restores before the original goes.
+      const restored = createHash("sha256");
+      await pipeline(createReadStream(compressedPath), createZstdDecompress(), async (chunks) => {
+        for await (const chunk of chunks) restored.update(chunk);
+      });
+      if (restored.digest("hex") !== original.digest("hex")) {
+        throw new Error("Compressed snapshot does not restore to the original");
+      }
+      // SQLite syncs its own backup; this file must also survive a power loss,
+      // because publishing it lets retention delete older snapshots.
+      const file = openSync(compressedPath, "r+");
+      fsyncSync(file);
+      closeSync(file);
+    }
   `, "--", ...paths, JSON.stringify([
-    [source.identity.dev, source.identity.ino, sourceDirectory.identity.dev, sourceDirectory.identity.ino],
-    [identity.dev, identity.ino, staging.identity.dev, staging.identity.ino],
+    identityKey(sourceDirectory, source.identity),
+    identityKey(staging, target.identity),
+    compressed && identityKey(staging, compressed.identity),
   ]), JSON.stringify(SQLITE_SIDECARS)], {
     stdio: ["ignore", "ignore", "pipe", ...descriptors],
   });
@@ -402,8 +450,7 @@ function findOwnedEntry(directory: string, name: string, identity: Stats): strin
 function cleanupSnapshotStaging(
   parent: SnapshotDirectory,
   staging: SnapshotDirectory,
-  name: string,
-  identity?: Stats,
+  files: readonly StagedFile[],
 ): void {
   // A renamed staging directory can still be cleaned through its descriptor.
   // On the fallback path only inspect it after finding its original inode.
@@ -413,10 +460,12 @@ function cleanupSnapshotStaging(
   }
   const entry = findOwnedEntry(parent.accessPath, basename(staging.path), staging.identity);
   const access = staging.fd === undefined ? entry : staging.accessPath;
-  if (identity && access) {
-    const file = findOwnedEntry(access, name, identity);
-    const current = file && optionalStat(file);
-    if (file && current && sameIdentity(current, identity)) unlinkSync(file);
+  if (access) {
+    for (const { name, identity } of files) {
+      const file = findOwnedEntry(access, name, identity);
+      const current = file && optionalStat(file);
+      if (file && current && sameIdentity(current, identity)) unlinkSync(file);
+    }
   }
   const current = entry && optionalStat(entry);
   if (entry && current && sameIdentity(current, staging.identity)) {
@@ -439,7 +488,7 @@ export async function createDailySnapshot(
     const managed = !destinationOrDate || /^\d{4}-\d{2}-\d{2}$/.test(destinationOrDate);
     const date = destinationOrDate && managed ? destinationOrDate : utcDateKey(snapshotDate);
     const destination = managed
-      ? join(process.env.DATABASE_SNAPSHOT_DIR ?? join("data", "snapshots"), "vaporstats-" + date + ".sqlite")
+      ? join(process.env.DATABASE_SNAPSHOT_DIR ?? join("data", "snapshots"), "vaporstats-" + date + ".sqlite.zst")
       : destinationOrDate!;
     const outputPath = resolve(destination);
     if (!(db instanceof SqliteAppDatabase)) {
@@ -465,31 +514,42 @@ export async function createDailySnapshot(
         checkSnapshotDestination(destination, source, resolvedOutput);
 
         const staging = new SnapshotDirectory(mkdtempSync(join(parent.accessPath, ".snapshot-tmp-")));
-        const name = "snapshot.sqlite";
-        let file: number | undefined;
-        let identity: Stats | undefined;
-        let published = false;
+        const descriptors: number[] = [];
+        const owned: StagedFile[] = [];
+        const stage = (name: string): StagedFile => {
+          const file = openSync(join(staging.accessPath, name), "wx", 0o600);
+          descriptors.push(file);
+          const staged = { name, identity: fstatSync(file) };
+          owned.push(staged);
+          return staged;
+        };
         try {
-          const path = join(staging.accessPath, name);
-          file = openSync(path, "wx", 0o600);
-          identity = fstatSync(file);
-          await copySnapshot(source, sourceDirectory, staging, name, identity);
+          const database = stage("snapshot.sqlite");
+          const compressed = managed ? stage("snapshot.sqlite.zst") : undefined;
+          await stageSnapshot(source, sourceDirectory, staging, database, compressed);
           parent.assertCurrent();
           staging.assertCurrent();
           assertSnapshotSource(source);
-          const current = optionalStat(path);
-          if (!current?.isFile() || !sameIdentity(current, identity) ||
-              SQLITE_SIDECARS.some((suffix) => optionalStat(path + suffix))) {
-            throw new Error("Snapshot staging file or its sidecars changed during backup");
+          for (const { name, identity } of owned) {
+            const current = optionalStat(join(staging.accessPath, name));
+            if (!current?.isFile() || !sameIdentity(current, identity)) {
+              throw new Error("Snapshot staging file changed during backup: " + name);
+            }
+          }
+          if (SQLITE_SIDECARS.some((suffix) => optionalStat(join(staging.accessPath, database.name + suffix)))) {
+            throw new Error("Unexpected SQLite sidecar beside the staged snapshot");
           }
           checkSnapshotDestination(destination, source, resolvedOutput);
-          fs.renameSync(path, destination);
-          published = true;
+          const output = compressed ?? database;
+          fs.renameSync(join(staging.accessPath, output.name), destination);
+          owned.splice(owned.indexOf(output), 1);
+          // Persist the new name before retention can unlink older ones.
+          if (parent.fd !== undefined) await promisify(fsync)(parent.fd);
         } finally {
           try {
-            cleanupSnapshotStaging(parent, staging, name, published ? undefined : identity);
+            cleanupSnapshotStaging(parent, staging, owned);
           } finally {
-            if (file !== undefined) closeSync(file);
+            for (const file of descriptors) closeSync(file);
             staging.close();
           }
         }
