@@ -5,8 +5,8 @@ const REVIEW_HISTOGRAM_ENDPOINT = "https://store.steampowered.com/appreviewhisto
 const REVIEW_SUMMARY_SOURCE = "appreviews";
 // Steam ignores filters it does not recognize and answers with its defaults,
 // which count only Steam purchases, so unknown names must fail before the request.
-const STEAM_REVIEW_FILTERS: Readonly<Record<string, number>> = { all: 0, recent: 1, updated: 2 };
-const STEAM_PURCHASE_TYPES: Readonly<Record<string, number>> = { steam: 0, all: 1, non_steam_purchase: 2 };
+const STEAM_REVIEW_FILTERS: ReadonlyMap<string, number> = new Map([["all", 0], ["recent", 1], ["updated", 2]]);
+const STEAM_PURCHASE_TYPES: ReadonlyMap<string, number> = new Map([["steam", 0], ["all", 1], ["non_steam_purchase", 2]]);
 const REVIEW_HISTOGRAM_SOURCE = "appreviewhistogram";
 
 export const REVIEW_SOURCE_INTERPRETATION_VERSION = "steam-review-source-v1";
@@ -39,6 +39,7 @@ export interface ReviewRequestFilter {
   purchaseType: string;
   dayRange: number;
   filterOfftopicActivity: number;
+  /** Part of the stored source identity, not the page size sent to Steam. */
   numPerPage: 0;
 }
 
@@ -194,8 +195,8 @@ function requestFilter(options: ReviewSourceOptions): ReviewRequestFilter | Sour
 }
 
 function summaryUrl(appid: number, request: ReviewRequestFilter): string | null {
-  const filter = STEAM_REVIEW_FILTERS[request.filter];
-  const purchaseType = STEAM_PURCHASE_TYPES[request.purchaseType];
+  const filter = STEAM_REVIEW_FILTERS.get(request.filter);
+  const purchaseType = STEAM_PURCHASE_TYPES.get(request.purchaseType);
   if (filter === undefined || purchaseType === undefined) return null;
   const input = {
     appid,
@@ -323,7 +324,7 @@ function validSuccess(value: unknown): boolean {
   return value === 1 || value === true || value === "1";
 }
 
-/** Fetches only Steam's aggregate query_summary; review records are never requested or retained. */
+/** Keeps only Steam's aggregate query_summary; the smallest page of review records is requested and discarded. */
 export async function fetchSteamReviewSummary(
   appid: number,
   optionsOrFetch?: ReviewSourceOptions | typeof fetch

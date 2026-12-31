@@ -101,7 +101,7 @@ describe("Steam aggregate review sources", () => {
   it("rejects filters Steam would silently ignore, without a request", async () => {
     let calls = 0;
     const customFetch = (async () => { calls += 1; return response(summaryBody()); }) as unknown as typeof fetch;
-    for (const options of [{ purchaseType: "everyone" }, { filter: "funniest" }]) {
+    for (const options of [{ purchaseType: "everyone" }, { filter: "funniest" }, { purchaseType: "constructor" }, { filter: "toString" }]) {
       const result = await fetchSteamReviewSummary(440, { customFetch, observedAt, ...options });
       expect(result).toMatchObject({ ok: false, message: "Unsupported Steam review request filters" });
     }
