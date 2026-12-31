@@ -197,10 +197,12 @@ function classifyCandidate(row: CandidateRow, anchorTime: Date): ReceptionCandid
   else if (signaled) reason = active && scored ? "active_signal" : "catalog_signal";
   else reason = active ? "stale_active" : "stale_inactive";
 
-  // A failed game keeps its signal, so it would otherwise return to the front on every pass.
+  // One attempt a day: a game that always fails would otherwise return to the front on every pass.
+  const lastFailure = timestamp(row.last_failed_at);
+  const failedRecently = lastFailure !== null && lastFailure > anchor - DAY_MS;
   let priority: number;
-  if (scored) priority = reason === "active_signal" && !row.failure_count ? 0 : 1;
-  else if (row.release_status !== "released") priority = 4;
+  if (scored) priority = reason === "active_signal" && !failedRecently ? 0 : 1;
+  else if (row.release_status !== "released" || failedRecently) priority = 4;
   else priority = active ? 2 : 3;
 
   const dueAt = unassessed
@@ -209,8 +211,9 @@ function classifyCandidate(row: CandidateRow, anchorTime: Date): ReceptionCandid
       ? signalAt ?? row.latest_summary_at!
       : row.next_due_at ?? row.latest_summary_at!;
   // Signals repeat, so they never set the wait: it would restart each time. A failure does restart it.
-  const dueSince = (unassessed ? timestamp(row.created_at) : due && nextDue !== null ? nextDue : latestSummary) ?? anchor;
-  const waitingSince = Math.max(dueSince, timestamp(row.last_failed_at) ?? dueSince);
+  // No due date means no collection has finished, even if a rate limit let its summary through.
+  const dueSince = (nextDue === null ? timestamp(row.created_at) : due ? nextDue : latestSummary) ?? anchor;
+  const waitingSince = Math.max(dueSince, lastFailure ?? dueSince);
   return {
     appid: row.appid,
     name: row.name,
