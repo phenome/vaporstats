@@ -3,6 +3,7 @@ import { basename, dirname, join } from "node:path";
 import type { AppDatabase } from "../src/lib/db";
 import {
   persistReceptionObservation,
+  RECEPTION_SCORE_MINIMUM_REVIEWS,
   type PersistReceptionObservationInput,
   type PersistReceptionResult,
 } from "../src/lib/reception-store";
@@ -23,7 +24,6 @@ export const DEFAULT_REVIEW_MAX_GAMES = 11;
 export const DEFAULT_REVIEW_MAX_REQUESTS = 22;
 export const DEFAULT_NEWS_HUB_MAX_REQUESTS = 11;
 export const REVIEW_CHECKPOINT_PREFIX = "reception:next:";
-export const RECEPTION_SCORE_MINIMUM_REVIEWS = 50;
 const OPERATOR_ARTIFACT_ROW_LIMIT = 500;
 
 const DAY_MS = 24 * 60 * 60 * 1000;

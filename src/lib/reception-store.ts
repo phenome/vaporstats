@@ -22,6 +22,9 @@ import type {
 } from "../../workers/review-source";
 import type { SteamEventRecord } from "../../workers/steam-events";
 
+/** Smaller review populations are stored but not scored, so they need no histogram. */
+export const RECEPTION_SCORE_MINIMUM_REVIEWS = 50;
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 

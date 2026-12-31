@@ -33,6 +33,7 @@ import { Route as ReleasesIndexRouteImport } from './routes/releases.index'
 import { Route as ReleasesWeekRouteImport } from './routes/releases.$week'
 import { Route as ApiPlayersHistoryRouteImport } from './routes/api.players.history'
 import { Route as ApiPricesHistoryRouteImport } from './routes/api.prices.history'
+import { Route as ApiStatusReviewCollectionRouteImport } from './routes/api.status.review-collection'
 import { Route as GamesGameChildRouteImport } from './routes/games.$game_.$child'
 import { Route as ApiGamesAppidDetailRouteImport } from './routes/api.games.$appid.detail'
 import { Route as ApiGamesAppidLifecycleRouteImport } from './routes/api.games.$appid.lifecycle'
@@ -160,6 +161,12 @@ const ApiPricesHistoryRoute = ApiPricesHistoryRouteImport.update({
   path: '/api/prices/history',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiStatusReviewCollectionRoute =
+  ApiStatusReviewCollectionRouteImport.update({
+    id: '/api/status/review-collection',
+    path: '/api/status/review-collection',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const GamesGameChildRoute = GamesGameChildRouteImport.update({
   id: '/games/$game_/$child',
   path: '/games/$game/$child',
@@ -217,6 +224,7 @@ export interface FileRoutesByFullPath {
   '/releases/': typeof ReleasesIndexRoute
   '/api/players/history': typeof ApiPlayersHistoryRoute
   '/api/prices/history': typeof ApiPricesHistoryRoute
+  '/api/status/review-collection': typeof ApiStatusReviewCollectionRoute
   '/games/$game/$child': typeof GamesGameChildRoute
   '/api/games/$appid/detail': typeof ApiGamesAppidDetailRoute
   '/api/games/$appid/lifecycle': typeof ApiGamesAppidLifecycleRoute
@@ -249,6 +257,7 @@ export interface FileRoutesByTo {
   '/releases': typeof ReleasesIndexRoute
   '/api/players/history': typeof ApiPlayersHistoryRoute
   '/api/prices/history': typeof ApiPricesHistoryRoute
+  '/api/status/review-collection': typeof ApiStatusReviewCollectionRoute
   '/games/$game/$child': typeof GamesGameChildRoute
   '/api/games/$appid/detail': typeof ApiGamesAppidDetailRoute
   '/api/games/$appid/lifecycle': typeof ApiGamesAppidLifecycleRoute
@@ -282,6 +291,7 @@ export interface FileRoutesById {
   '/releases/': typeof ReleasesIndexRoute
   '/api/players/history': typeof ApiPlayersHistoryRoute
   '/api/prices/history': typeof ApiPricesHistoryRoute
+  '/api/status/review-collection': typeof ApiStatusReviewCollectionRoute
   '/games/$game_/$child': typeof GamesGameChildRoute
   '/api/games/$appid/detail': typeof ApiGamesAppidDetailRoute
   '/api/games/$appid/lifecycle': typeof ApiGamesAppidLifecycleRoute
@@ -316,6 +326,7 @@ export interface FileRouteTypes {
     | '/releases/'
     | '/api/players/history'
     | '/api/prices/history'
+    | '/api/status/review-collection'
     | '/games/$game/$child'
     | '/api/games/$appid/detail'
     | '/api/games/$appid/lifecycle'
@@ -348,6 +359,7 @@ export interface FileRouteTypes {
     | '/releases'
     | '/api/players/history'
     | '/api/prices/history'
+    | '/api/status/review-collection'
     | '/games/$game/$child'
     | '/api/games/$appid/detail'
     | '/api/games/$appid/lifecycle'
@@ -380,6 +392,7 @@ export interface FileRouteTypes {
     | '/releases/'
     | '/api/players/history'
     | '/api/prices/history'
+    | '/api/status/review-collection'
     | '/games/$game_/$child'
     | '/api/games/$appid/detail'
     | '/api/games/$appid/lifecycle'
@@ -413,6 +426,7 @@ export interface RootRouteChildren {
   ReleasesIndexRoute: typeof ReleasesIndexRoute
   ApiPlayersHistoryRoute: typeof ApiPlayersHistoryRoute
   ApiPricesHistoryRoute: typeof ApiPricesHistoryRoute
+  ApiStatusReviewCollectionRoute: typeof ApiStatusReviewCollectionRoute
   GamesGameChildRoute: typeof GamesGameChildRoute
   ApiGamesAppidDetailRoute: typeof ApiGamesAppidDetailRoute
   ApiGamesAppidLifecycleRoute: typeof ApiGamesAppidLifecycleRoute
@@ -591,6 +605,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPricesHistoryRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/status/review-collection': {
+      id: '/api/status/review-collection'
+      path: '/api/status/review-collection'
+      fullPath: '/api/status/review-collection'
+      preLoaderRoute: typeof ApiStatusReviewCollectionRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/games/$game_/$child': {
       id: '/games/$game_/$child'
       path: '/games/$game/$child'
@@ -661,6 +682,7 @@ const rootRouteChildren: RootRouteChildren = {
   ReleasesIndexRoute: ReleasesIndexRoute,
   ApiPlayersHistoryRoute: ApiPlayersHistoryRoute,
   ApiPricesHistoryRoute: ApiPricesHistoryRoute,
+  ApiStatusReviewCollectionRoute: ApiStatusReviewCollectionRoute,
   GamesGameChildRoute: GamesGameChildRoute,
   ApiGamesAppidDetailRoute: ApiGamesAppidDetailRoute,
   ApiGamesAppidLifecycleRoute: ApiGamesAppidLifecycleRoute,
