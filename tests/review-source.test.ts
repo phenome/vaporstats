@@ -14,15 +14,16 @@ function response(body: unknown, status = 200, headers?: HeadersInit): Response 
 
 function summaryBody(): unknown {
   return {
-    success: 1,
-    reviews: [{ recommendationid: "never-retained" }],
-    query_summary: {
-      num_reviews: 18,
-      review_score: 8,
-      review_score_desc: "Very Positive",
-      total_positive: 80,
-      total_negative: 20,
-      total_reviews: 100,
+    response: {
+      reviews: [{ recommendationid: "never-retained" }],
+      query_summary: {
+        num_reviews: 1,
+        review_score: 8,
+        review_score_desc: "Very Positive",
+        total_positive: 80,
+        total_negative: 20,
+        total_reviews: 100,
+      },
     },
   };
 }
@@ -71,16 +72,48 @@ describe("Steam aggregate review sources", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const url = new URL(requestedUrl);
-    expect(url.searchParams.get("num_per_page")).toBe("0");
-    expect(url.searchParams.get("filter_offtopic_activity")).toBe("1");
-    expect(url.searchParams.get("purchase_type")).toBe("all");
+    expect(url.origin + url.pathname).toBe("https://api.steampowered.com/IUserReviewsService/GetAppReviews/v1/");
+    // Steam ignores loose parameters and counts only Steam purchases by default.
+    expect([...url.searchParams.keys()]).toEqual(["input_json"]);
+    expect(JSON.parse(url.searchParams.get("input_json")!)).toEqual({
+      appid: 440,
+      filter: 0,
+      languages: ["all"],
+      purchase_type: 1,
+      day_range: 30,
+      filter_offtopic_activity: true,
+      num_per_page: 1,
+    });
     expect(result.value.lifetimeTotalCount).toBe(100);
     expect(result.value.provenance.interpretationVersion).toBe("steam-review-source-v1");
     expect(result.value.provenance.identityKey).toContain("purchase_type=all");
     expect(result.value.provenance.endpoint).toBe("appreviews");
-    expect(result.value.sourceId).toBe(result.value.provenance.identityKey);
+    // The identity stored before the endpoint moved, so history continues.
+    expect(result.value.sourceId).toBe(
+      "appreviews|filter=all&language=all&purchase_type=all&day_range=30&filter_offtopic_activity=1&num_per_page=0" +
+      "|population=summary:all:all:all:1|flags=%7B%22filter%22%3A%22all%22%2C%22language%22%3A%22all%22%2C%22purchase_type%22%3A%22all%22%2C%22day_range%22%3A30%2C%22filter_offtopic_activity%22%3A1%2C%22num_per_page%22%3A0%7D" +
+      "|interpretation=steam-review-source-v1",
+    );
     expect(result.value.observedAt).toBe(observedAt);
     expect("reviews" in result.value).toBe(false);
+  });
+
+  it("rejects filters Steam would silently ignore, without a request", async () => {
+    let calls = 0;
+    const customFetch = (async () => { calls += 1; return response(summaryBody()); }) as unknown as typeof fetch;
+    for (const options of [{ purchaseType: "everyone" }, { filter: "funniest" }]) {
+      const result = await fetchSteamReviewSummary(440, { customFetch, observedAt, ...options });
+      expect(result).toMatchObject({ ok: false, message: "Unsupported Steam review request filters" });
+    }
+    expect(calls).toBe(0);
+  });
+
+  it("fails for an app Steam has no summary for", async () => {
+    const result = await fetchSteamReviewSummary(440, {
+      customFetch: (async () => response({ response: {} })) as unknown as typeof fetch,
+      observedAt,
+    });
+    expect(result).toMatchObject({ ok: false, outcome: "failure", message: "Steam review summary schema mismatch" });
   });
 
 
@@ -178,7 +211,7 @@ describe("Steam aggregate review sources", () => {
 
   it("rejects inconsistent aggregate totals without unsafe integer summation", async () => {
     const body = summaryBody() as Record<string, unknown>;
-    const summary = body.query_summary as Record<string, unknown>;
+    const summary = (body.response as Record<string, Record<string, unknown>>).query_summary!;
     summary.total_positive = Number.MAX_SAFE_INTEGER;
     summary.total_negative = 1;
     summary.total_reviews = Number.MAX_SAFE_INTEGER;
@@ -243,7 +276,7 @@ describe("Steam aggregate review sources", () => {
     expect(calls).toBe(1);
 
     const schemaDrift = await fetchSteamReviewSummary(440, {
-      customFetch: (async () => response({ success: 1, query_summary: { total_positive: "80" } })) as unknown as typeof fetch,
+      customFetch: (async () => response({ response: { query_summary: { total_positive: "80" } } })) as unknown as typeof fetch,
       observedAt,
     });
     expect(schemaDrift.ok).toBe(false);

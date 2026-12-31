@@ -1,6 +1,12 @@
-const REVIEW_SUMMARY_ENDPOINT = "https://store.steampowered.com/appreviews/";
+const REVIEW_SUMMARY_ENDPOINT = "https://api.steampowered.com/IUserReviewsService/GetAppReviews/v1/";
 const REVIEW_HISTOGRAM_ENDPOINT = "https://store.steampowered.com/appreviewhistogram/";
+// Stored sources keep the name of the endpoint this method replaced: Steam serves
+// the same review population, so new totals continue the existing history.
 const REVIEW_SUMMARY_SOURCE = "appreviews";
+// Steam ignores filters it does not recognize and answers with its defaults,
+// which count only Steam purchases, so unknown names must fail before the request.
+const STEAM_REVIEW_FILTERS: Readonly<Record<string, number>> = { all: 0, recent: 1, updated: 2 };
+const STEAM_PURCHASE_TYPES: Readonly<Record<string, number>> = { steam: 0, all: 1, non_steam_purchase: 2 };
 const REVIEW_HISTOGRAM_SOURCE = "appreviewhistogram";
 
 export const REVIEW_SOURCE_INTERPRETATION_VERSION = "steam-review-source-v1";
@@ -187,6 +193,23 @@ function requestFilter(options: ReviewSourceOptions): ReviewRequestFilter | Sour
   return { filter, language, purchaseType, dayRange, filterOfftopicActivity, numPerPage: 0 };
 }
 
+function summaryUrl(appid: number, request: ReviewRequestFilter): string | null {
+  const filter = STEAM_REVIEW_FILTERS[request.filter];
+  const purchaseType = STEAM_PURCHASE_TYPES[request.purchaseType];
+  if (filter === undefined || purchaseType === undefined) return null;
+  const input = {
+    appid,
+    filter,
+    languages: [request.language],
+    purchase_type: purchaseType,
+    day_range: request.dayRange,
+    filter_offtopic_activity: request.filterOfftopicActivity === 1,
+    // Steam treats 0 as its default of 20; 1 is the smallest page of reviews we discard.
+    num_per_page: 1,
+  };
+  return REVIEW_SUMMARY_ENDPOINT + "?input_json=" + encodeURIComponent(JSON.stringify(input));
+}
+
 function requestKey(request: ReviewRequestFilter): string {
   return [
     `filter=${encodeURIComponent(request.filter)}`,
@@ -307,12 +330,13 @@ export async function fetchSteamReviewSummary(
 ): Promise<ReviewSummaryResult> {
   const options = optionsFor(optionsOrFetch);
   const requestedAt = isoFromDate(options.observedAt);
-  const endpoint = REVIEW_SUMMARY_ENDPOINT + appid;
+  const endpoint = REVIEW_SUMMARY_ENDPOINT;
   if (requestedAt === null) return failure("Invalid observedAt", null, false, endpoint, null);
   if (!validAppId(appid)) return failure("Invalid Steam AppID", null, false, endpoint, requestedAt);
   const request = requestFilter(options);
   if (!("filter" in request)) return { ...request, endpoint };
-  const url = endpoint + "?json=1&" + requestKey(request);
+  const url = summaryUrl(appid, request);
+  if (url === null) return failure("Unsupported Steam review request filters", null, false, endpoint, requestedAt);
   let response: Response;
   try {
     response = await (options.customFetch ?? fetch)(url, { signal: options.signal });
@@ -321,8 +345,8 @@ export async function fetchSteamReviewSummary(
   }
   const parsed = await readResponse(response, endpoint, requestedAt);
   if (!parsed.ok) return parsed;
-  const body = parsed.body;
-  if (!isRecord(body) || !validSuccess(body.success) || !isRecord(body.query_summary)) {
+  const body = isRecord(parsed.body) ? parsed.body.response : null;
+  if (!isRecord(body) || !isRecord(body.query_summary)) {
     return failure("Steam review summary schema mismatch", response.status, false, endpoint, parsed.observedAt);
   }
   const summary = body.query_summary;

@@ -70,14 +70,15 @@ const ANCHOR = new Date("2026-09-07T12:00:00.000Z");
 
 function summaryBody(totalReviews = 100) {
   return {
-    success: 1,
-    query_summary: {
-      total_positive: Math.floor(totalReviews * 0.9),
-      total_negative: totalReviews - Math.floor(totalReviews * 0.9),
-      total_reviews: totalReviews,
-      num_reviews: Math.min(2, totalReviews),
-      review_score: 9,
-      review_score_desc: "Very Positive",
+    response: {
+      query_summary: {
+        total_positive: Math.floor(totalReviews * 0.9),
+        total_negative: totalReviews - Math.floor(totalReviews * 0.9),
+        total_reviews: totalReviews,
+        num_reviews: Math.min(1, totalReviews),
+        review_score: 9,
+        review_score_desc: "Very Positive",
+      },
     },
   };
 }
@@ -90,7 +91,7 @@ function responder(
   return (async (input: RequestInfo | URL) => {
     const url = String(input);
     calls.push(url);
-    if (url.includes("appreviews")) {
+    if (url.includes("GetAppReviews")) {
       if (mode === "summary429") return new Response("rate limited", { status: 429 });
       if (mode === "summary500") return new Response("failed", { status: 500 });
       return Response.json(summaryBody(totalReviews));

@@ -348,16 +348,17 @@ describe("Bun ingestion scheduling and player rollups", () => {
     const customFetch = (async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("GetNumberOfCurrentPlayers")) return successfulSteamResponse();
-      if (url.includes("appreviews")) {
+      if (url.includes("GetAppReviews")) {
         return Response.json({
-          success: 1,
-          query_summary: {
-            total_positive: 9,
-            total_negative: 1,
-            total_reviews: 10,
-            num_reviews: 0,
-            review_score: 8,
-            review_score_desc: "Very Positive",
+          response: {
+            query_summary: {
+              total_positive: 9,
+              total_negative: 1,
+              total_reviews: 10,
+              num_reviews: 1,
+              review_score: 8,
+              review_score_desc: "Very Positive",
+            },
           },
         });
       }
