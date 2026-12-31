@@ -591,6 +591,9 @@ export function extractReaderContent(
     }
   }
 
+  // Steam answers some failures, such as a required sign-in, with an ordinary page.
+  if (/^https:\/\/store\.steampowered\.com\//i.test(sourceUrl ?? "") && /\bid="error_box"/.test(html)) return null;
+
   // 2. Mozilla Readability for generic article pages
   const document = parseArticleDocument(html);
   if (!document) return null;

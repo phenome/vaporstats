@@ -121,6 +121,48 @@ describe("Steam News Hub event source", () => {
     expect(missing.outcome).toBe("failure");
   });
 
+  function answering(page: Response, feed: Response | null, urls: string[] = []): typeof fetch {
+    return (async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      if (!String(input).includes("/events/ajaxgetpartnereventspageable/")) return page;
+      if (!feed) throw new Error("unexpected feed request");
+      return feed;
+    }) as unknown as typeof fetch;
+  }
+  const signInPage = () => new Response('<title>Site Error</title><div id="error_box">You must login to see this content.</div>');
+
+  it("reads the public feed when the hub page has no event payload", async () => {
+    const urls: string[] = [];
+    const feed = Response.json({ success: 1, events: [
+      event("11", "21", 14),
+      { ...event("0", "22", 28), gid: 0 },
+      event("13", "23", 13, 999),
+    ] });
+    const result = await fetchSteamNewsHubEvents(730, { customFetch: answering(signInPage(), feed, urls), observedAt, maxEvents: 3 });
+    if (!result.ok) throw new Error(result.message);
+    expect(new URL(urls[1]!).searchParams.get("appid")).toBe("730");
+    expect(new URL(urls[1]!).searchParams.get("count")).toBe("3");
+    expect(result.value.events.map(({ eventId, announcementId, category }) => ({ eventId, announcementId, category }))).toEqual([
+      { eventId: "11", announcementId: "21", category: "major_update" },
+    ]);
+    expect(result.value.truncated).toBe(true);
+  });
+
+  it("accepts a stated empty list and no other missing list", async () => {
+    const empty = { forwardComplete: true, backwardComplete: true, event_votes: [], events_read: [] };
+    const read = (page: Response, feed: Response | null = null) =>
+      fetchSteamNewsHubEvents(730, { customFetch: answering(page, feed), observedAt });
+    expect(await read(htmlResponse(empty))).toMatchObject({ ok: true, value: { events: [], truncated: false } });
+    expect(await read(signInPage(), Response.json({ success: 1 }))).toMatchObject({ ok: true, value: { events: [] } });
+
+    expect(await read(htmlResponse({ ...empty, backwardComplete: false }))).toMatchObject({ ok: false, outcome: "failure" });
+    expect(await read(htmlResponse({ ...empty, events: [{ unexpected: true }] }))).toMatchObject({ ok: false, outcome: "failure" });
+    expect(await read(signInPage(), Response.json({ success: 2 }))).toMatchObject({ ok: false, outcome: "failure" });
+    expect(await read(signInPage(), Response.json({ success: 1, events: {} }))).toMatchObject({ ok: false, outcome: "failure" });
+    expect(await read(signInPage(), new Response("", { status: 400 }))).toMatchObject({ ok: false, outcome: "failure", status: 400 });
+    expect(await read(signInPage(), new Response("", { status: 429 }))).toMatchObject({ ok: false, outcome: "rate_limited" });
+  });
+
   it("bounds batched announcement resolution and keeps resolution independent", async () => {
     let requested = "";
     const ids = ["100", "101", "102"];

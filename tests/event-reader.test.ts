@@ -121,6 +121,14 @@ describe("Event Reader Extraction", () => {
     expect(extractReaderContent("")).toBeNull();
     expect(extractReaderContent("<div>No readable article here</div>")).toBeNull();
   });
+
+  test("does not present a Steam error page as the article", () => {
+    const html = `<html><head><title>Site Error</title></head><body><div id="responsive_page_template_content" role="main">
+      <h2 class="pageheader">Oops, sorry!</h2><div id="error_box">An error was encountered while processing your request:<br /><br />
+      <span class="error">You must login to see this content.</span></div></div></body></html>`;
+    expect(extractReaderContent(html, "https://store.steampowered.com/news/app/10/view/123")).toBeNull();
+    expect(extractReaderContent(html, "https://example.com/news")).not.toBeNull();
+  });
 });
 
 describe("Steam Store BBCode and Event Extraction", () => {
