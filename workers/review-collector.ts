@@ -25,7 +25,8 @@ export const DEFAULT_REVIEW_MAX_GAMES = 11;
 const SCORED_SHARE = 7;
 const UNSCORED_SHARE = 4;
 export const DEFAULT_REVIEW_MAX_REQUESTS = 22;
-export const DEFAULT_NEWS_HUB_MAX_REQUESTS = 11;
+/** Two per game: the news page, and the event feed when the page has no events payload. */
+export const DEFAULT_NEWS_HUB_MAX_REQUESTS = 22;
 export const REVIEW_CHECKPOINT_PREFIX = "reception:next:";
 const OPERATOR_ARTIFACT_ROW_LIMIT = 500;
 
@@ -408,8 +409,11 @@ async function collectGame(
     return { result: persisted.result, insufficient: false, rateLimited: false, failureCategory: persisted.failureCategory ?? "steam_histogram", deferred: false };
   }
 
-  newsBudget.used++;
-  const events = await fetchSteamNewsHubEvents(game.appid, { customFetch, observedAt } as NewsHubOptions);
+  const countedFetch = ((...request: Parameters<typeof fetch>) => {
+    newsBudget.used++;
+    return customFetch(...request);
+  }) as typeof fetch;
+  const events = await fetchSteamNewsHubEvents(game.appid, { customFetch: countedFetch, observedAt } as NewsHubOptions);
   if (isRateLimited(events)) {
     const persisted = await persistComponents(db, { appid: game.appid, summary: summary.value, histogram: histogram.value, observedAt });
     return { result: persisted.result, insufficient: false, rateLimited: true, failureCategory: persisted.failureCategory, deferred: false };

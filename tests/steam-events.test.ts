@@ -141,11 +141,28 @@ describe("Steam News Hub event source", () => {
     const result = await fetchSteamNewsHubEvents(730, { customFetch: answering(signInPage(), feed, urls), observedAt, maxEvents: 3 });
     if (!result.ok) throw new Error(result.message);
     expect(new URL(urls[1]!).searchParams.get("appid")).toBe("730");
-    expect(new URL(urls[1]!).searchParams.get("count")).toBe("3");
+    expect(new URL(urls[1]!).searchParams.get("count")).toBe("6");
     expect(result.value.events.map(({ eventId, announcementId, category }) => ({ eventId, announcementId, category }))).toEqual([
       { eventId: "11", announcementId: "21", category: "major_update" },
     ]);
-    expect(result.value.truncated).toBe(true);
+    expect(result.value.truncated).toBe(false);
+    const more = Response.json({ success: 1, skipped: 5, events: [event("11", "21", 14)] });
+    expect(await fetchSteamNewsHubEvents(730, { customFetch: answering(signInPage(), more), observedAt, maxEvents: 3 }))
+      .toMatchObject({ ok: true, value: { truncated: true } });
+  });
+
+  it("fails when a list has events but none can be read, except announcements without an event", async () => {
+    const renamed = [{ id: "11", appid: 730, event_type: 14 }];
+    for (const events of [renamed, [event("11", "21", 14, 999)]]) {
+      const custom = { observedAt };
+      expect(await fetchSteamNewsHubEvents(730, { ...custom, customFetch: answering(htmlResponse({ events }), null) }))
+        .toMatchObject({ ok: false, message: "Steam events could not be read" });
+      expect(await fetchSteamNewsHubEvents(730, { ...custom, customFetch: answering(signInPage(), Response.json({ success: 1, events })) }))
+        .toMatchObject({ ok: false, message: "Steam events could not be read" });
+    }
+    const announcement = { ...event("0", "22", 28), gid: "0" };
+    expect(await fetchSteamNewsHubEvents(730, { observedAt, customFetch: answering(htmlResponse({ events: [announcement] }), null) }))
+      .toMatchObject({ ok: true, value: { events: [] } });
   });
 
   it("accepts a stated empty list and no other missing list", async () => {
@@ -158,7 +175,7 @@ describe("Steam News Hub event source", () => {
     expect(await read(htmlResponse({ ...empty, backwardComplete: false }))).toMatchObject({ ok: false, outcome: "failure" });
     expect(await read(htmlResponse({ ...empty, events: [{ unexpected: true }] }))).toMatchObject({ ok: false, outcome: "failure" });
     expect(await read(signInPage(), Response.json({ success: 2 }))).toMatchObject({ ok: false, outcome: "failure" });
-    expect(await read(signInPage(), Response.json({ success: 1, events: {} }))).toMatchObject({ ok: false, outcome: "failure" });
+    expect(await read(signInPage(), Response.json({ success: 1, events: null }))).toMatchObject({ ok: false, outcome: "failure" });
     expect(await read(signInPage(), new Response("", { status: 400 }))).toMatchObject({ ok: false, outcome: "failure", status: 400 });
     expect(await read(signInPage(), new Response("", { status: 429 }))).toMatchObject({ ok: false, outcome: "rate_limited" });
   });
