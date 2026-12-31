@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { Database } from "bun:sqlite";
@@ -34,10 +34,10 @@ function createLegacyDatabase(appliedCount: number): Database {
 }
 
 /** Restores a managed snapshot the way an operator would and opens the result. */
-function openCompressedSnapshot(path: string): Database {
+function openCompressedSnapshot(archive: string | number): Database {
   const directory = mkdtempSync(join(tmpdir(), "vaporstats-restore-"));
   const restored = join(directory, "restored.sqlite");
-  writeFileSync(restored, Bun.zstdDecompressSync(readFileSync(path)));
+  writeFileSync(restored, Bun.zstdDecompressSync(readFileSync(archive)));
   const database = new Database(restored, { readonly: true });
   database.query("SELECT 1 FROM sqlite_schema").get();
   // The open connection keeps reading the unlinked file.
@@ -1095,19 +1095,21 @@ describe("Bun SQLite persistence", () => {
     await db.exec("CREATE TABLE rowids (content TEXT)");
     await db.exec("INSERT INTO rowids (rowid, content) VALUES (500, 'before')");
     const output = await createDailySnapshot(db, "2025-01-31");
-    const previous = openCompressedSnapshot(output);
+    // Read through this descriptor only after the replacement: an in-place rewrite would change it.
+    const published = openSync(output, "r");
     try {
       await db.exec("UPDATE rowids SET content = 'after'");
       await createDailySnapshot(db, "2025-01-31");
-      const current = openCompressedSnapshot(output);
-      try {
-        expect(previous.query("SELECT rowid, content FROM rowids").all()).toEqual([{ rowid: 500, content: "before" }]);
-        expect(current.query("SELECT rowid, content FROM rowids").all()).toEqual([{ rowid: 500, content: "after" }]);
-      } finally {
-        current.close(true);
+      for (const [archive, content] of [[published, "before"], [output, "after"]] as const) {
+        const snapshot = openCompressedSnapshot(archive);
+        try {
+          expect(snapshot.query("SELECT rowid, content FROM rowids").all()).toEqual([{ rowid: 500, content }]);
+        } finally {
+          snapshot.close(true);
+        }
       }
     } finally {
-      previous.close(true);
+      closeSync(published);
     }
   });
 
