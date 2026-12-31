@@ -1,4 +1,5 @@
 const NEWS_HUB_ENDPOINT = "https://store.steampowered.com/news/app/";
+const EVENT_FEED_ENDPOINT = "https://store.steampowered.com/events/ajaxgetpartnereventspageable/";
 const BATCH_EVENT_ENDPOINT = "https://store.steampowered.com/events/ajaxgetbatchedpartnerevent/";
 
 export const STEAM_EVENTS_INTERPRETATION_VERSION = "steam-news-hub-v1";
@@ -223,6 +224,16 @@ function eventArray(value: unknown, depth = 0): unknown[] | null {
   return null;
 }
 
+/** The hub omits the event list of a game without news, but still states that nothing is missing. */
+function isCompleteEmptyList(value: unknown): boolean {
+  return isRecord(value) && value.forwardComplete === true && value.backwardComplete === true &&
+    (value.events === undefined || (Array.isArray(value.events) && value.events.length === 0));
+}
+
+function isSuccessful(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) && (value.success === 1 || value.success === true || value.success === "1");
+}
+
 function category(value: unknown): { category: SteamEventCategory; rawCategory: EventJsonValue } {
   const rawCategory = jsonValue(value);
   const numeric = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
@@ -274,6 +285,42 @@ function eventRecord(raw: unknown, requestedAppId: number | null, observedAt: st
   };
 }
 
+/**
+ * Gid 0 marks an announcement that is not an event. Publishers copy one to all
+ * their games, and events are stored by ID, so games would overwrite each other.
+ */
+function isAnnouncementOnly(model: unknown): boolean {
+  return isRecord(model) && (model.gid === 0 || model.gid === "0");
+}
+
+/** Fails when a list has events but none can be read, so that a changed format is not taken for a game without news. */
+function eventsResult(
+  models: readonly unknown[],
+  source: { appid: number; endpoint: string; status: number; observedAt: string; provenance: string; maxEvents: number; moreAvailable?: boolean },
+): SteamEventsResult {
+  const { appid, observedAt, maxEvents } = source;
+  const eventModels = models.filter((model) => !isAnnouncementOnly(model));
+  const events = eventModels.slice(0, maxEvents).flatMap((model) => {
+    const event = eventRecord(model, appid, observedAt, source.provenance);
+    return event ? [event] : [];
+  });
+  if (eventModels.length > 0 && events.length === 0) {
+    return failure(source.endpoint, "Steam events could not be read", source.status, false, observedAt);
+  }
+  return {
+    ok: true,
+    outcome: "success",
+    value: {
+      appid,
+      events,
+      observedAt,
+      truncated: eventModels.length > maxEvents || source.moreAvailable === true,
+      source: "steam.news_hub",
+      interpretationVersion: STEAM_EVENTS_INTERPRETATION_VERSION,
+    },
+  };
+}
+
 interface ResponseText {
   ok: true;
   body: string;
@@ -301,7 +348,51 @@ async function responseText(
   return { ok: true, body, observedAt };
 }
 
-/** Discovers bounded structured event models from Store News Hub's initial event payload. */
+/**
+ * Reads the public feed behind the hub. The hub page asks for a sign-in for
+ * adults-only games; the feed returns the same event models for every game.
+ */
+async function fetchSteamEventFeed(
+  appid: number,
+  options: NewsHubOptions,
+  requestedAt: string,
+  maxEvents: number,
+  maxBodyBytes: number,
+): Promise<SteamEventsResult> {
+  const endpoint = EVENT_FEED_ENDPOINT;
+  const url = new URL(endpoint);
+  url.searchParams.set("clan_accountid", "0");
+  url.searchParams.set("appid", String(appid));
+  url.searchParams.set("offset", "0");
+  // Announcements that are not events share the page, so it holds more than the events kept.
+  const pageSize = maxEvents * 2;
+  url.searchParams.set("count", String(pageSize));
+  url.searchParams.set("l", options.language ?? "english");
+  let response: Response;
+  try {
+    response = await (options.customFetch ?? fetch)(url.toString(), { signal: options.signal });
+  } catch (error) {
+    return failure(endpoint, error instanceof Error ? error.message : "Steam request failed", null, false, requestedAt);
+  }
+  const text = await responseText(response, endpoint, requestedAt, maxBodyBytes);
+  if (!text.ok) return text;
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(text.body);
+  } catch {
+    return failure(endpoint, "Steam event feed was invalid JSON", response.status, false, text.observedAt);
+  }
+  // A game without news gets a success without a list; an unknown one gets an HTTP error.
+  const models = !isSuccessful(decoded) ? null : decoded.events === undefined ? [] : decoded.events;
+  if (!Array.isArray(models)) return failure(endpoint, "Steam event feed was unsuccessful", response.status, false, text.observedAt);
+  const skipped = isRecord(decoded) && typeof decoded.skipped === "number" ? decoded.skipped : 0;
+  return eventsResult(models, {
+    appid, endpoint, status: response.status, observedAt: text.observedAt, provenance: "steam.news_hub.feed", maxEvents,
+    moreAvailable: models.length + skipped >= pageSize,
+  });
+}
+
+/** Discovers bounded structured event models from Store News Hub's initial event payload, or its feed when the page has none. */
 export async function fetchSteamNewsHubEvents(
   appid: number,
   optionsOrFetch?: NewsHubOptions | typeof fetch
@@ -326,32 +417,18 @@ export async function fetchSteamNewsHubEvents(
   const text = await responseText(response, endpoint, requestedAt, maxBodyBytes);
   if (!text.ok) return text;
   const json = initialEventsJson(text.body);
-  if (!json) return failure(endpoint, "Steam News Hub initial events were not found", response.status, false, text.observedAt);
+  if (!json) return fetchSteamEventFeed(appid, options, requestedAt, maxEvents, maxBodyBytes);
   let decoded: unknown;
   try {
     decoded = JSON.parse(json);
   } catch {
     return failure(endpoint, "Steam News Hub initial events were invalid JSON", response.status, false, text.observedAt);
   }
-  const models = eventArray(decoded);
+  const models = eventArray(decoded) ?? (isCompleteEmptyList(decoded) ? [] : null);
   if (!models) return failure(endpoint, "Steam News Hub event models were not found", response.status, false, text.observedAt);
-  const bounded = models.slice(0, maxEvents);
-  const events = bounded.flatMap((model) => {
-    const event = eventRecord(model, appid, text.observedAt, "steam.news_hub.initialevents");
-    return event ? [event] : [];
+  return eventsResult(models, {
+    appid, endpoint, status: response.status, observedAt: text.observedAt, provenance: "steam.news_hub.initialevents", maxEvents,
   });
-  return {
-    ok: true,
-    outcome: "success",
-    value: {
-      appid,
-      events,
-      observedAt: text.observedAt,
-      truncated: models.length > maxEvents,
-      source: "steam.news_hub",
-      interpretationVersion: STEAM_EVENTS_INTERPRETATION_VERSION,
-    },
-  };
 }
 
 /** Resolves canonical Store event records from bounded announcement-body GIDs. */
@@ -398,28 +475,15 @@ export async function fetchSteamNewsHubBatchEvents(
   } catch {
     return failure(endpoint, "Steam News Hub batch response was invalid JSON", response.status, false, text.observedAt);
   }
-  if (!isRecord(decoded) || !(decoded.success === 1 || decoded.success === true || decoded.success === "1")) {
+  if (!isSuccessful(decoded)) {
     return failure(endpoint, "Steam News Hub batch response was unsuccessful", response.status, false, text.observedAt);
   }
   const models = eventArray(decoded);
   if (!models) return failure(endpoint, "Steam News Hub batch event models were not found", response.status, false, text.observedAt);
-  const bounded = models.slice(0, maxEvents);
-  const events = bounded.flatMap((model) => {
-    const event = eventRecord(model, appid, text.observedAt, "steam.news_hub.batched");
-    return event ? [event] : [];
+  return eventsResult(models, {
+    appid, endpoint, status: response.status, observedAt: text.observedAt, provenance: "steam.news_hub.batched", maxEvents,
+    moreAvailable: uniqueIds.length > ids.length,
   });
-  return {
-    ok: true,
-    outcome: "success",
-    value: {
-      appid,
-      events,
-      observedAt: text.observedAt,
-      truncated: uniqueIds.length > ids.length || (models?.length ?? 0) > maxEvents,
-      source: "steam.news_hub",
-      interpretationVersion: STEAM_EVENTS_INTERPRETATION_VERSION,
-    },
-  };
 }
 
 /** Discovers page events and, when requested, resolves their announcement IDs independently. */

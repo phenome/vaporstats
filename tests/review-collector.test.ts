@@ -328,6 +328,18 @@ describe("review collection", () => {
     expect((await listReceptionCandidates(db, ANCHOR)).map((candidate) => candidate.appid)).toEqual([1, 2]);
   });
 
+  test("counts both requests of a game whose news page has no events", async () => {
+    addGame(db, 1);
+    const success = responder("success", []);
+    const customFetch = (async (input: RequestInfo | URL) => {
+      if (String(input).includes("/news/app/")) return new Response("<title>Site Error</title>");
+      if (String(input).includes("/events/")) return Response.json({ success: 1 });
+      return success(input);
+    }) as unknown as typeof fetch;
+    const result = await runReviewCollection(db, { anchorTime: ANCHOR, customFetch, artifactDirectory: null });
+    expect(result).toMatchObject({ persistedGames: 1, ordinaryFailures: 0, newsHubRequests: 2 });
+  });
+
   test("stops on a rate limit without recording a title failure", async () => {
     addGame(db, 1);
     addGame(db, 2);
